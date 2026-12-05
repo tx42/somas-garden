@@ -1,310 +1,174 @@
-# Spy strategy design
+# Self Organising Friends — group 1
 
-Status: **Implemented and merged into the team's test agent `teams/group-1/test-agents/test-agent.go`, tested with `team/spytest` (section 16).** Values marked **(initial value)** are our starting settings and will be tuned after test runs. Items that still need agreement with teammates are in section 15.
+**v1.** Describes only what `agent.go` does today (5th Dec).
 
-Based on the team fork at commit `8ea726b` (API version 9).
+## General idea
+
+- **We rule one plot.** The tribe concentrates on a single *banner* plot, takes its offices and
+  therefore dominates its politics.
+- **Our members elsewhere become Trade.** Whoever does not fit on the banner settles on *outposts* and
+  contests their Trade, so the banner can be rescued when it is blighted.
+
+The two premises pull against each other — the banner is politically strong but biologically fragile —
+and every rule below keeps both true at once.
 
 ---
 
-## Part 1. The idea
+## 1. Placement — how a tribe forms
 
-1. **Main plot and spies.** Most of our team lives on one **main plot** (the smallest plot) and controls it. The other individuals are **spies** living on two other plots.
-2. **Why spies exist.** A blighted plot is lost unless **other plots'** Trade representatives send one carrot per resident that same day. A spy's purpose is to **become Trade on its plot**, so that the main plot can always get relief when it is in trouble.
-3. **Everything a spy does serves one goal:** become Trade, and then keep the office.
-4. **This needs a good reputation.** Other teams decide whom to vote for, and whom to revoke, from what they have seen. So we guess which public behaviour they use to judge reputation, and spies behave well on exactly those points.
-5. **Two modes.** While a spy is an ordinary resident it is in **civilian mode** and behaves as a good resident. Once elected it switches to **Trade mode** and behaves as a good representative.
-6. **Two functions.** To keep our spies from competing with each other, each spy plot has one **candidate**, and all other spies there are **voters**. Ballots are listed in ascending order of their sponsor's ID, and many strategies vote down the list until their tokens or mind run out. So the candidate is the spy with the **lowest ID** on the plot. Only the candidate proposes itself for Trade. The voters only vote for the candidate when Trade is elected.
-7. **Following supporters.** After each monthly reset, spies try to settle on the plots where the residents who supported them before are likely to be.
+Placement is one shuffled pass, re-run every month, and the reset has wiped every role: it is the one
+**seat-blind** phase. Everyone calls the same `choosePlot`, and the seat follows from where the tribe
+lands.
 
-## Part 2. How each design point works
+### 1.1 We cluster, and we cap the cluster ourselves
 
-### 1. Roles
+Growth is 40 % of the standing stock and does not depend on head-count, while residents eat
+`DailyFood` = 2. So a plot holds its people only while `0.4·S ≥ 2n`, i.e. `S ≥ 5n`. Stock opens at
+`0.8·Capacity`, which puts break-even at `n ≤ 0.16·Capacity`: below that line the field feeds everyone
+standing on it, above it the field spirals to zero and zero growth is permanent. This file draws the
+line slightly lower at `feedPerResident = 7`, so `budget(plot) = Capacity/7`.
 
-| Item | Rule |
-| --- | --- |
-| Who is a spy | **To be agreed with teammates** (section 15.2): which individuals and how many. Working assumption: team indices 1 to 10, read from `v.Self.Name`. Roles are **fixed** and never rotate. |
-| Who is a teammate | The identification part's `ally(m.journal, id)`, called directly (section 12). |
-| Spy or main member, seen by others | Main members always go to the main plot. So **any teammate living on a non-main plot is a spy**. |
-| Candidate | On each spy plot, the confirmed teammate with the **lowest ID** among the current residents. Every spy computes the same answer. |
-| Voters | All other spies on that plot. |
-| Replacement | Automatic. If the candidate is excluded, the next lowest ID becomes the candidate. |
-| Our Trade | The plot's Trade, if it is a confirmed teammate. Normally this is the candidate, but any teammate counts: spies never nominate against a teammate who holds Trade, and they defend it. |
-| Before teammates are known | Day 1 and 2 of month 1: **no political activity at all**. No pledges, proposals or votes, not even on founding. Spies still settle, harvest, eat, donate and think with the identification marker. |
+The second ceiling is the one that actually kills plots: a blight bills `len(residents)` carrots and is
+paid only by **another plot's** Trade, so our head-count is also capped by
+`reliefBandwidth = Trades × 30`. `lmax` is the smaller of the two, and that is the number the cluster is
+held under.
 
-### 2. How Trade is elected and revoked
+Put together: **we can gather on one plot as long as the gathering stays below `lmax`.** Below it the
+plot feeds its residents and its blight is payable; above it the plot dies whether or not we win the
+election, so crowding is never worth the extra votes.
 
-Any local resident can propose to elect someone, naming the office and the candidate's ID. The motion is proposed and voted on the same day and takes effect the next morning.
+### 1.2 A cluster smaller than the majority still rules
 
-| Step | What happens | Source |
+Staying under `lmax` means we are usually *not* the majority of the plot — and we do not need to be.
+`tally` sums **tokens** and needs `yes/(yes+no) > 0.5`; everyone is granted 6 a day, and a ballot costs
+one mind however many tokens ride on it. Presets spend one token per ballot, spreading their six across
+up to six ballots; `whip` spends the whole stack on the one ballot that matters. Six of us therefore
+weigh 36 tokens on that ballot — more than thirty-five presets voting on it — and a tie fails.
+
+That is the point of clustering at all: **we do not need to be the majority, we need to be the only
+block that votes as a block.** Measured with 18 of us and 24 others on a 400-capacity plot: we hold
+Justice, while a head-count majority on that same plot would have killed it.
+
+### 1.3 `clusterShare` — how big the cluster is
+
+How much we gather is one parameter:
+
+$$quota = \min\big(\mathrm{round}(clusterShare \times Copies),\ lmax - expectedRivals,\ Copies - outpostCrew\big)$$
+
+With `clusterShare = 0.50` and 50 agents this asks for 25 on the banner. The two other terms only ever
+make it smaller, so **raising `clusterShare` past the plot's ceiling changes nothing, while lowering it
+spreads the tribe over more plots.** Month 1 reads `clusterShareBlind` instead, because markers are
+written after placement — nobody is recognisable yet — so the tribe stays spread for that one month and
+`blind(j)` is the flag every rule consults.
+
+| knob | value | what it controls |
+| --- | :-: | --- |
+| `clusterShare` | 0.50 | the dial: the share of the tribe the banner should hold |
+| `clusterShareBlind` | 0.25 | the same dial for month 1, before anyone is recognisable |
+| `outpostCrew` | 10 | roster indices kept off the banner to contest outposts |
+| `feedPerResident` | 7 | the starvation ceiling, `budget = Capacity/7` |
+| `reliefPerTrade` | 30 | carrots one Trade is assumed to plant, feeding `reliefBandwidth` |
+| `bannerMargin` | 6 | extra room a rival plot needs before the banner moves |
+
+The rest is mechanical. `banner` is the plot with the most room once rivals arrive
+(`lmax − expectedRivals`), ties to the bigger field, and last month's banner keeps the post unless
+another plot offers `bannerMargin` more — that is what lets a banner survive the reset instead of being
+re-derived from an empty roster every month. Who mans it is a **roster index** decision rather than
+arrival: the first `outpostCrew` stay off it, the next `quota` man it, everyone else fills the `thinnest`
+plot. Both halves of that matter — placement is shuffled, so a first-come rule would hand the banner to a
+different set of agents every month, and month 1 has no recognition at all, so a head-count rule would
+pile the whole tribe onto one field. `expectedRivals` is capacity share, never live occupancy, which
+keeps it order independent: all 50 of us reach the same answer from the same view.
+
+A worked example on the standard 6-plot, 300-agent world: a 600-capacity plot has
+`budget ≈ 85` and `expectedRivals ≈ 50`, so its room is ≈ 35 and `clusterShare` is the binding dial at
+25; a 400-capacity plot has `budget ≈ 57` and room ≈ 24, so there the ceiling binds and raising
+`clusterShare` to 0.6 would change nothing.
+
+### 1.4 Recognising a teammate
+
+Everyone writes an FNV-1a hash of its team name into the low four decimals of its `Think` amount during
+`eating`, and reads it back from the public `think` events. Two days of agreement (`allyDays = 2`) make
+an id a teammate. No private channel — this is the only reason `Think` is non-zero here.
+
+---
+
+## 2. Division of labour
+
+### 2.1 The seat
+
+`place = main | outpost | away`, `office = none | trade | justice | both`. Both are derived from public
+facts and nothing is stored, so the monthly reset needs no hand-over. `placeOf` asks, in order: is this
+the banner → `main`; do we hold an office here → `outpost`; is this a plot we contest → `outpost`; does
+no teammate stand here → `away`; else `outpost`.
+
+### 2.2 The duty table
+
+`dutyOf` is `table[place][office]`: every phase looks up its own row instead of re-deriving the rule.
+
+| place | office | stand | fund | feed | rescue |
+| --- | --- | :-: | :-: | :-: | :-: |
+| main | none / justice | ✓ | ✓ | — | — |
+| main | trade / both | ✓ | — | ✓ | **never** |
+| outpost | none / justice | ✓ | ✓ | — | — |
+| outpost | trade / both | ✓ | — | — | **✓** |
+| away | any | — | — | — | — |
+
+`stand` propose and vote · `fund` give the surplus to the local Trade · `feed` spend it on our own
+residents · `rescue` spend it on another plot's blight.
+
+**Why the banner's Trade feeds but never rescues:** `transferFood` turns a gift into relief only when
+`from.Plot != to.Plot`, so no plot's own Trade can treat its own blight. The banner's field is the body
+reserve that keeps its voters alive, so nothing leaves it — every rescue is grown on an outpost. That
+one engine fact is what makes the two halves different jobs rather than two copies of one.
+
+`rescue` also owns the harvest top-up: an outpost Trade stocks up *before* the same day's `transfers`, so
+it can pay a bill it is about to be handed. `fieldBudget` caps it at what the field can give without
+sinking below tomorrow's crop floor, and the top-up is exempt from `fieldRoom` because those carrots are
+somebody else's crop.
+
+### 2.3 Phase by phase
+
+| phase | runs | who |
 | --- | --- | --- |
-| 1. Propose | In `proposals`, return `Proposal{Kind: "elect", Key: "trade", Target: candidateID, Plot: v.Self.Plot}`. Revocation uses `Kind: "revoke"` with the holder's ID. | `docs/AGENT_API.md` |
-| 2. Check | The plot must have a government. `Key` must be `trade` or `justice`. The candidate must be an active local resident. Election cannot target current holder; revocation must target it. Proposer pays 1 unpledged mind. | `pkg/society/politics.go` |
-| 3. Open | Identical motions merge into one ballot, every sponsor still pays. New ballots listed in ascending order of proposer's ID. | `pkg/society/politics.go` |
-| 4. Vote | Electorate = every active resident including office holders. Ballot passes when Yes tokens > half of tokens cast. No tokens = fails. | `pkg/society/politics.go` |
-| 5. Resolve | Passed ballots grouped by plot and office. Elections and revocations for the same office compete together. One ballot takes effect; most Yes tokens wins. Tie = none takes effect. | `pkg/society/politics.go` |
-| 6. Take effect | Next morning. Election seats candidate if still active local resident, **replacing holder without revocation**. Revocation empties office if target still holds it. | `pkg/society/politics_operations.go` |
-
-An office also ends when holder is excluded, government is dissolved, and at every monthly reset.
-
-| Rule | Use |
-| --- | --- |
-| Anyone can nominate any local resident | Candidate nominates itself with own ID as `Target`. |
-| Identical motions merge but each sponsor pays | Voters do not propose. Duplicate nomination costs 1 mind, adds nothing. |
-| Election replaces holder directly | Candidate needs no revocation first and can nominate daily until elected. |
-| Most Yes tokens win within an office | Voters commit large share of tokens to candidate (section 5.1). |
-| Revocations compete with elections | A revocation of our Trade is met with defence votes (section 5.1). |
-
-### 3. Civilian mode: behaving as a good resident
-
-Applies to every spy that is not Trade, including the candidate before it is elected.
-
-| Indicator others may use | Where they see it | Spy behaviour |
-| --- | --- | --- |
-| Harvest amount | `harvest` events | From day 3, harvest only up to today's 2 carrots plus a small reserve (section 6). |
-| Quota breach | `ration_breach` | Never exceed a quota. |
-| Eating | `eat` events | From day 3, eat exactly 2 a day. |
-| Hoarding | `Food` attached to every event | Keep 3 to 4 carrots and donate the surplus (section 6). |
-| Donations | `donation` | Donate all surplus carrots, regularly (section 6). |
-| Harvest ranking | `harvest_ranking`, `HarvestOrder` | **Abstain**: submit an empty ranking. It is allowed and free. A submitted ranking is public, and ranking anyone last could offend them, while spies have no preference on the order. |
-| Founding a government | `pledge`, `funding`, Yes on founding | Pledge mind not needed for voting (section 6). Its vote is in section 5.1. |
-| Voting stance | `Votes`, `TokenSpends` | See section 5. |
-| Proposals | `proposal` events | Voters never propose. The candidate proposes only founding and its own election. |
-| Sanctions received | `sanction_applied` | None, since it never breaches a quota. |
-
-### 4. Trade mode: behaving as a good representative
-
-Applies to the candidate once it holds Trade. Its own resident behaviour stays as in civilian mode. Trade can send **one gift a day**, so the gift follows this priority:
-
-| Priority | Situation | Gift | Why it looks good |
-| --- | --- | --- | --- |
-| 1 | The main plot is blighted (`AidNeeded > 0`) | To the main plot's Trade, **everything except its own 2 carrots for today**, up to `AidNeeded`, even below the relief reserve | It is ordinary blight relief. The main plot always comes first. |
-| 2 | Our other spy plot is blighted | To that plot's Trade, everything except its own 2 carrots for today, up to `AidNeeded`, **even below the relief reserve** | Otherwise every spy there is excluded with the plot. |
-| 3 | A local resident is about to starve | To that resident, enough to reach 2 carrots: `2 − its Food`. It **may use the reserve**, since this costs only 1 or 2 carrots | Everyone sees the Trade save a starving resident. Cheap and very good for its name. |
-| 4 | A stranger's plot is blighted | To the Trade of the blighted plot with the largest `AidNeeded`, only carrots **above the relief reserve** | Helping everyone makes help to the main plot one relief among many. The reserve stays for our own plots. |
-| 5 | A local resident is short of food | To that resident, up to `2 − its Food`, only carrots above the reserve | A fair representative feeds those in need. |
-| 6 | Otherwise | To the local resident with the highest support score (section 7), **2 carrots (initial value)**, only carrots above the reserve | Rewards supporters and keeps donated carrots moving. |
-
-**Carrots above the reserve** are what is left after keeping the Trade's own 2 carrots for today and the 30-carrot relief reserve (section 6). Example: a Trade holding 45 carrots has 45 − 2 − 30 = **13** above the reserve. For a stranger's blight, a local short of food or a supporter, it gives at most those 13. For a blight on the main plot or on our other spy plot, it may give 45 − 2 = **43**. A starving resident may also be fed from the reserve. A gift to a local resident never exceeds the free space in that resident's store (12), judged from its latest `Food`.
-
-**Daily check, in `transfers`.** There is no call for help in the engine, so the Trade looks itself every day. It scans every plot for `AidNeeded > 0` and sorts the blighted plots into the main plot (`mainPlot`), our other spy plot (`spyPlots`) and strangers' plots. It skips any plot without a Trade, because a gift to another plot can only go to that plot's Trade. It then sends its one gift to the Trade (`Roles["trade"]`) of the highest-priority plot left.
-
-**Finding starving residents.** Other residents' body values are hidden, but two public facts reveal the risk. A resident's latest event in `v.Actions` (today or yesterday) carries its current `Food`, and yesterday's `eat` event shows how many carrots it ate. The body changes each day by carrots eaten minus 2, capped at 2, and a body at zero means exclusion.
-
-| Case | Test | Priority |
-| --- | --- | --- |
-| About to starve | Holds fewer than 2 carrots, **and** ate fewer than 2 yesterday, so its body is already below full | 3 |
-| Short of food | Holds fewer than 2 carrots, but ate 2 yesterday | 5 |
-
-| Indicator others may use | Spy behaviour as Trade |
-| --- | --- |
-| Relief to blighted plots | Always relieve, as above. |
-| Who receives local gifts | Those in need first, supporters second. |
-| Store level | A 30-carrot relief reserve (section 6). Carrots above it keep flowing out on ordinary days. |
-| Gifts to other plots | Only when a plot is blighted. Never on ordinary days, which would look like favouritism. |
-
-### 5. Voting
-
-Each vote costs 1 mind, whatever the tokens. Tokens are granted every morning and expire the next day, and a Yes or No needs at least one token. Votes fall into two groups. **Mandatory votes** keep or win the office and always come first. **Other votes** only build a good name and use what is left.
-
-#### 5.1 Mandatory votes: electing, defending and founding
-
-| Ballot | Who votes | Vote and tokens |
-| --- | --- | --- |
-| Elect the candidate as Trade, while we hold no Trade | Candidate and every voter | Yes, **50% to 75%** of today's tokens, chosen at random, rounded up |
-| Found a government | Every spy | Yes, **50% to 75%** of today's tokens, at random. A government is needed before any election. |
-| Elect anyone else, while our Trade holds office | Every spy, including the Trade | **Defence**: No, **100%** of today's tokens |
-| Revoke our Trade | Every spy, including the Trade | **Defence**: No, 100% |
-| Dissolve the government, while our Trade holds office | Every spy, including the Trade | **Defence**: No, 100%. Dissolving would also end the office. |
-| Elect a non-teammate, while we hold no Trade | — | Abstain |
-
-- **Mandatory means always.** No prediction is needed. A mandatory vote is cast even when the mind budget of section 5.3 is zero.
-- **Election and founding use 50% to 75%**, not all tokens. Strangers who back every candidate cancel out, so the margin our spies add is usually enough.
-- **Defence uses 100%.** In a challenge, strangers' Yes votes all fall on one side, so we need every token. Challenges are rare, and losing the office would end the spy's purpose.
-- **Several threats on one day.** Each spy votes on **one** threat only, so it spends 1 mind and all its tokens there. Threats are ranked by danger: predicted chance of passing from `votePredict`; then, if within 10 percentage points **(initial value)**, more sponsors; then kind (challenger before dissolution before revocation); then earlier position in `v.Proposals`. Spies in ascending ID order are dealt one at a time to the threat with the highest predicted pass chance after the No tokens already dealt (`PassWith`).
-
-#### 5.2 Other votes: voting with the majority
-
-- Predicted majority comes from `votePredict` which gives each ballot's chance of passing (`PPass`).
-- Vote Yes if `PPass` ≥ 0.7, No if `PPass` ≤ 0.3, abstain in between **(initial value)**.
-- Each vote commits **1 or 2 tokens**, at random **(initial value)**.
-- More ballots than budget allows → vote first on the most certain ones (furthest from 0.5).
-
-#### 5.3 Daily budget
-
-*How many ballots.* `V` = votable mind × **ρ**, rounded at random.
-- Votable mind is unpledged mind. The candidate first subtracts the 1 mind of its nomination.
-- **ρ = 25% (initial value).** With ρ = 25%, a spy always keeps at least 3 mind after voting.
-- `V` cannot exceed today's tokens or ballots available. Mandatory votes count towards `V` but are always cast.
-
-| Votable mind | × 25% | Ballots |
-| --- | --- | --- |
-| 12 | 3 | 3 |
-| 10 | 2.5 | 2 or 3 |
-| 8 | 2 | 2 |
-| 6 | 1.5 | 1 or 2 |
-| 4 | 1 | 1 |
-
-*How the tokens are split.*
-1. Mandatory ballot takes its share first: 50% to 75% for election/founding, 100% for defence.
-2. Remaining tokens → majority ballots, 1 or 2 each, most certain first.
-3. `OrderedVotes` lists mandatory first, so engine never rejects it for lack of tokens or mind.
-
-*Why random.* Token spends are public once a ballot closes. Random shares and a varying number of ballots make spies look like ordinary active voters.
-
-*Example, 6 tokens a day.*
-
-| Day | Votes |
-| --- | --- |
-| Election day, candidate not yet Trade | Candidate: 3 to 5 tokens on itself, then 1 or 2 majority ballots with the rest |
-| Challenge day | All 6 tokens on the threat dealt to this spy. No majority ballots |
-| Ordinary day | 2 or 3 majority ballots, 1 or 2 tokens each |
-
-#### 5.4 How the prediction works
-
-`votePredict` forecasts every ballot; `PassWith(yes, no)` gives pass chance if we add tokens.
-
-*Step 1: one model per resident.* `voteModel` reads voting record for each category:
-
-| Quantity | Formula | Meaning |
-| --- | --- | --- |
-| `pYes` | (Yes votes + 1) / (times in electorate + 3) | Chance it votes Yes |
-| `pNo` | (No votes + 1) / (times in electorate + 3) | Chance it votes No |
-| no vote | 1 − `pYes` − `pNo` | Abstains |
-| `tYes`, `tNo` | Avg tokens per Yes/No, rounded, at least 1 | Tokens committed |
-
-The "+1 and +3" (Laplace smoothing) start an unknown resident at 1/3 each.
-
-*Step 2: one number decides the ballot.* For threshold fraction `f = p/q` (e.g. 0.5 = 1/2), engine's `Yes/(Yes+No) > f` is equivalent to `D = (q−p)×Yes − p×No > 0`.
-
-*Step 3: distribution of D.* Start with D=0 at probability 1. Add residents one by one. Each moves D up or down or leaves it. Merge equal values: about 600 values × 50 residents, well under a millisecond.
-
-*Step 4: answering PassWith.* Sum from top gives P(D ≥ d). Adding our own tokens shifts D, so pass chance is one lookup.
-
-### 6. Mind and carrots each day
-
-| Period | Aim |
-| --- | --- |
-| **Days 1 and 2 of month 1** **(initial value)** | Play as ordinary resident: think with all available mind (identification signal), eat as usual. |
-| **From day 3** | Satisfaction is no longer a goal. Only two things: **stay alive**, and **keep mind for politics**. |
-
-*Mind, from day 3:*
-
-| Phase | Use |
-| --- | --- |
-| `pledges` | Work out voting budget first. If plot has no government, pledge mind voting won't need. |
-| `proposals` | Candidate nominates itself: 1 mind. |
-| `voting` | Mandatory votes, then majority votes (section 5). |
-| `eating` | **Keep 8 mind and think with the rest.** Mind regenerates ≥4/day, capped at 12. 8 left in evening always becomes full 12 next morning. |
-
-*Carrots, from day 3:*
-
-| Use | Rule |
-| --- | --- |
-| Eat | **Exactly 2 a day.** Keeps body full. Body at zero = exclusion. |
-| Reserve | Keep **3 to 4 carrots** **(initial value)** in store. |
-| Harvest | Only up to today's 2 plus reserve. Never above a quota. |
-| Surplus | Donate **100%** **(initial value)**: to our Trade if plot has one; otherwise to local Trade. |
-
-*Carrots as Trade:* Eat 2, keep **relief reserve of 30 carrots** **(initial value)**, give out the rest per section 4. Only blight on main/spy plots and feeding starving residents may use reserve.
-
-*Main-plot blight day:* Trade sends whole reserve, up to `AidNeeded`. Every non-Trade spy first donates everything except today's 2 carrots to our Trade.
-
-### 7. Recording supporters
-
-The voting memory counts votes by category, so spies keep a separate **supporter table** per spy candidate, built from public ballots.
-
-| Field | Meaning |
-| --- | --- |
-| Where | In voter's record `m.Profiles[voterID].Sup`, keyed by candidate ID (section 9) |
-| `ForN`, `ForTok` | Times voter voted Yes on electing candidate, and tokens committed |
-| `AgainstN`, `AgainstTok` | Times voter voted No on election, or Yes on revocation |
-| `RivalN` | Times voter voted Yes for a rival on same day and office |
-
-- **Update:** In `close`, for each settled election/revocation whose target is a teammate, add each voter's vote. Ballots already counted skipped by `SupLast` watermark.
-- **Support score:** `ForTok × ForN / (ForN + RivalN) − AgainstTok`, summed over our candidates. Yes part discounted when `RivalN` is high (supports every candidate = not real).
-- **Everyone can compute it.** Votes are public, so every teammate builds the same tables.
-
-### 8. Choosing plots
-
-Placement is sequential in random order. Spies decide separately, using only shared information **before** placement starts.
-
-*Placement record* in each agent's `profile.Place` (section 9):
-
-| Field | Meaning |
-| --- | --- |
-| `LastPlot` | Plot lived on last month |
-| `StayN`, `MoveN` | Months stayed same plot, months moved |
-
-Stay chance = `(StayN + 1) / (StayN + MoveN + 2)`. No data → 1/2. Rest spread evenly.
-
-*Steps, before placement each month:*
-
-| Step | Rule |
-| --- | --- |
-| 1. Score each non-main plot | Sum over every voter with `Sup` entry for any teammate: support score × chance voter on that plot. Opponents count negatively. |
-| 2. Pick spy plots | **Two** highest-scoring plots become spy plots A and B. |
-| 3. No supporter data | Month 1 fallback: two medium plots (1 and 4 with default capacities). Ties → lower ID. |
-| 4. Deal spies | First indices to A, rest to B, proportional to capacities, at least one each **(initial value)**. Indices 1-5 to A, 6-10 to B. |
-| 5. Record | At `close` day 1, record where every agent settled. |
-
-*Example.* Plot capacities 400, 500, 600, 400, 500, 600 for plots 0-5. Main plot = plot 0 (smallest, lowest ID). Month 1: spy plots = 1 and 4. Indices 1-5 → plot 1, 6-10 → plot 4.
-
-### 9. Spy memory
-
-Every individual has private `Memory` ≤ 1 MB, kept across monthly reset. Spy code keeps **one profile per agent ID** in struct `profile`. **Separate from identification part's journal.** Spy code never writes into journal; it asks whether someone is a teammate via `ally`.
-
-```go
-type profile struct {
-    Votes map[int]voteRec    `json:"v,omitempty"` // voting tendency, key = proposal category 0 to 18
-    Place *placeRec          `json:"p,omitempty"` // where agent lives, nil until first seen
-    Sup   map[int]supportRec `json:"s,omitempty"` // this agent as voter, key = candidate ID
-}
-
-type voteRec struct {
-    N_Tok    int `json:"nt,omitempty"`  // times in electorate
-    YesN_Tok int `json:"ynt,omitempty"` // Yes votes
-    NoN_Tok  int `json:"ont,omitempty"` // No votes
-    Yes_Tok  int `json:"yt,omitempty"`  // tokens on Yes
-    No_Tok   int `json:"ot,omitempty"`  // tokens on No
-}
-
-type placeRec struct {
-    LastPlot int `json:"lp"`           // plot last month
-    StayN    int `json:"sn,omitempty"` // months on same plot as month before
-    MoveN    int `json:"mn,omitempty"` // months on different plot
-}
-
-type supportRec struct {
-    ForN       int `json:"fn,omitempty"` // Yes on electing candidate
-    ForTok     int `json:"ft,omitempty"` // tokens on those votes
-    AgainstN   int `json:"an,omitempty"` // No on its election, Yes on revoking it
-    AgainstTok int `json:"at,omitempty"` // tokens on those votes
-    RivalN     int `json:"rn,omitempty"` // Yes for rival, same day and office
-}
-
-type spyMemory struct {
-    Profiles   map[int]*profile `json:"profiles"`
-    Last       int              `json:"last"`
-    SupLast    int              `json:"supLast"`
-    PlaceMonth int              `json:"placeMonth"`
-    Months     int              `json:"months"`
-    Score      float64          `json:"score"`
-    journal `json:"-"` // identification journal, read with loadJournal; not part of spy JSON
-}
-```
-
-| Field | Updated | Used for |
-| --- | --- | --- |
-| `Votes` | Every `close`, new settled ballots | `votePredict`: defence ranking, majority voting |
-| `Place` | Monthly at `close` day 1, every agent | Each agent's chance of staying |
-| `Sup` | Every `close`, new settled elections/revocations | Plot scores; local gifts to supporters |
-| Teammates | Not stored here; read from journal with `ally` | Candidate, voters, defence deal |
-
-The spy keys sit at the top level of the memory JSON, next to the journal keys `m`, `n`, `p`; the names do not overlap. The top-level fields have no `omitempty`, so every save rewrites every spy key and no stale value survives. Own watermarks, no lossy handling.
-
-| Part | Size |
-| --- | --- |
-| `Votes` | ~47 KB typical; < 380 KB worst case |
-| `Place` | ~9 KB (299 agents) |
-| `Sup` | ~8 KB typical; ~190 KB worst case |
-| **Spy total, worst case** | **~580 KB**, 57% of 1 MB limit + identification journal (~6 KB) |
+| `placement` | `choosePlot`, record `Held` | everyone |
+| `harvest_order` | `rankOf`: mates → supporters → strangers → rivals | everyone |
+| `pledges` | `Mind − (ProposalCost + 2·VoteCost)` while no government | everyone |
+| `proposals` | `agenda`: `found`, then `elect` trade and justice | `stand` |
+| `voting` | `whip`: all tokens on one ballot, ours first then hostile | everyone |
+| `transfers` | `rescue`→`relief` / `feed`→`feedLocal` / `fund`→`donation` | by duty |
+| `harvest` | the meal (`fieldRoom`-capped) + rescue top-up | `rescue` tops up |
+| `eating` | `Eat = min(Food, DailyFood)`, `Think = stamp(marker)` | everyone |
+| `close` / `month_end` | fold journal and support table, record month | everyone |
+
+- **`agenda`** gives trade to the lowest-id teammate and justice to the next, so one exclusion cannot
+  take both.
+- **`reliefTarget`** puts the **banner first, with no rotation**: its bill can exceed one Trade's
+  60-carrot store, so every outpost offers the full shortfall and the engine rejects what does not fit,
+  leaving the carrots with the donor. Other blights rotate by roster index, so two blights are covered
+  by two donors. Nothing blighted ⇒ the hungriest neighbour gets it.
+- **`whip`** leaves other teams' offices alone: a blocked Trade cannot plant relief, the blight takes the
+  plot, and our members standing there die with it.
+
+---
+
+## 3. Next steps
+
+1. **Justice behaviour.** `officeJustice` earns `stand` + `fund` and nothing else — `v.SanctionCases`,
+   `Orders` and `JusticeCost` are never touched. We win the department and leave it empty. Also settle
+   whether a non-Trade member on the banner should still `fund`: that surplus is locked in a store that
+   can never treat the banner, while `PersonalCapacity` 12 resists blight far better than 60.
+2. **Policy proposals.** `agenda` emits only `found`/`elect`, yet `whip` already treats `tokenAllocation`
+   as hostile and `harvest` already honours a `limited` `quota` — both read, never proposed.
+   `harvestOrder = "ranked"` is cheapest, since `rankOf` already builds it. Watch `quota`: it clamps
+   *after* the rescue top-up, so a bad quota disarms our own rescues.
+3. **Eat a little more.** `Eat` is exactly `DailyFood`, so `Body` never grows (`+= Eat − DailyFood`) and
+   any missed meal drains it. One or two carrots over the line buys a body cushion plus
+   `OvereatingReward`. Gate it on `fieldRoom`: satisfaction eaten out of the plot's floor is paid for by
+   the next harvest.
+4. **Parameterisable corruption.** One dial making `donation`, `relief` and `rankOf` favour supporters —
+   `rankOf` already orders by `backedBy`. A parameter rather than a branch, so its collective effect is
+   measurable.
+5. **Simple learning.** `supportRec`/`backedBy` already record how every agent treated our candidates,
+   but only order a ballot. Let them steer placement (which plot rewards us) and relief targeting
+   instead of a fixed rotation.
