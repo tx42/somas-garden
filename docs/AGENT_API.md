@@ -21,7 +21,7 @@ Agents see public actions across plots in `Actions`. This slice covers the curre
 | `records`, `record_pages` | Read public action history with `Read`.                                                                                                                                                                                     |
 | `proposals`               | Submit one or more `Proposals` for the local assembly. Equivalent submissions on the same plot and day share one ballot ID. Its `Sponsors` lists the submitting residents.                                                  |
 | `voting`                  | Submit `OrderedVotes` to spend available mind and tokens on open local ballots.                                                                                                                                             |
-| `transfers`               | Donate to Trade, make a gift as Trade, or issue an evidence-backed sanction as Justice.                                                                                                                                     |
+| `transfers`               | Donate to Trade or to other local residents, make a gift as Trade, or issue an evidence-backed sanction as Justice.                                                                                                         |
 | `eating`                  | Set `Eat` to a number of stored carrots and `Think` to an amount of available mind.                                                                                                                                         |
 | `close`, `month_end`      | Update private memory before the next day or meteor.                                                                                                                                                                        |
 
@@ -61,6 +61,14 @@ A resident can send spare carrots to the local Trade representative with `Action
 ```go
 a.Gift = &Offer{To: recipientID, Amount: 3}
 ```
+
+Any resident can also give carrots directly to other active residents of its own plot, with or without a government. List each recipient at most once in `Donations`.
+
+```go
+a.Donations = []Offer{{To: neighbourID, Amount: 2}, {To: otherID, Amount: 1}}
+```
+
+Each donation is limited by the donor’s carrots and the recipient’s free storage. A donor can give away only what it held before resident donations began, so carrots received from a neighbour cannot be passed on the same day. Resident donations arrive after donations to Trade and before Trade sends its gifts. They appear as public `resident_donation` actions with the recipient in `Target`. Carrots given within a plot do not count towards blight relief, which must come from another plot’s Trade representative.
 
 The Justice holder receives eligible breaches in `v.SanctionCases`. Use the supplied target and evidence ID to issue a warning, a fine or last place in the harvest queue. A sanction order is submitted during transfers.
 

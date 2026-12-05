@@ -507,10 +507,15 @@ export function phaseStory(ix, prev) {
     case "transfers": {
       const given = sumBy(ev, "gift");
       const donated = sumBy(ev, "donation");
+      const shared = sumBy(ev, "resident_donation");
       headline =
         given || donated
           ? `${plural(donated, "carrot")} donated to Trade. Representatives gave ${plural(given, "carrot")}.`
-          : "No carrots changed hands.";
+          : shared
+            ? ""
+            : "No carrots changed hands.";
+      if (shared)
+        headline = `${headline ? headline + " " : ""}Residents gave ${plural(shared, "carrot")} to neighbours.`;
       const sanctions = countBy(ev, "justice_order");
       if (sanctions) headline += ` Justice scheduled ${plural(sanctions, "sanction")}.`;
       for (const e of ev.filter((e) =>

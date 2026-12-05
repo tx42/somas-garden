@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import { checkGroupLibrary, seedTestTeams } from "./support/group-library-check.mjs";
 import { checkFoundingVote } from "./support/founding-vote-check.mjs";
+import { checkPrivateGo } from "./support/private-go-check.mjs";
 
 const temp = await mkdtemp(join(tmpdir(), "amoeboids-browser-"));
 const teamsDir = join(temp, "teams");
@@ -61,6 +62,7 @@ try {
   if (server) {
     await checkGroupLibrary(browser, origin, teamsDir);
     await checkFoundingVote(browser, origin);
+    await checkPrivateGo(browser, origin);
   }
   // Hosted checks can reuse a dedicated test workspace across staged releases.
   const storageState = process.env.SOCIETY_BROWSER_STATE || undefined;

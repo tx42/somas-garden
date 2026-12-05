@@ -494,7 +494,10 @@ export class World {
           t1: 0.85,
         });
       }
-      if ((e.kind === "gift" || e.kind === "donation") && e.amount > 0) {
+      if (
+        (e.kind === "gift" || e.kind === "donation" || e.kind === "resident_donation") &&
+        e.amount > 0
+      ) {
         const from = this.ix.agents.get(e.actor);
         const to = this.ix.agents.get(e.target);
         if (from && to)

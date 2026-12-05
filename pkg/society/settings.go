@@ -174,6 +174,11 @@ func (s Settings) ValidateBehaviour(t Team) error {
 		if !finite(r.Value) || r.Action.Harvest < 0 || r.Action.Eat < 0 || !finite(r.Action.Think) || r.Action.Think < -1 || r.Action.Donate < 0 || (r.Action.Gift != nil && r.Action.Gift.Amount < 0) {
 			return fmt.Errorf("invalid builder action amount")
 		}
+		for _, d := range r.Action.Donations {
+			if d.Amount < 0 {
+				return fmt.Errorf("invalid builder action amount")
+			}
+		}
 		if r.Action.PlotChoice != nil && (*r.Action.PlotChoice < 0 || *r.Action.PlotChoice >= s.Plots) {
 			return fmt.Errorf("builder placement plot does not exist")
 		}

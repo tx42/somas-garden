@@ -50,6 +50,16 @@ func TestCourseworkAgents(t *testing.T) {
 		}
 		exerciseCoursework(t, map[string]any{"name": "Starter", "source": string(source)})
 	})
+	t.Run("multi-file", func(t *testing.T) {
+		exerciseCoursework(t, map[string]any{
+			"name":   "Multi-file",
+			"source": "package main\nfunc Decide(v View) Action { return decide(v) }",
+			"files": []strategyFile{
+				{"decision.go", "package main\nfunc decide(v View) Action { return Action{Think: amount} }"},
+				{"values.go", "package main\nconst amount = 1"},
+			},
+		})
+	})
 	for group := 1; group <= 6; group++ {
 		slot := fmt.Sprintf("group-%d", group)
 		t.Run(slot, func(t *testing.T) {
@@ -75,6 +85,25 @@ func TestCourseworkAgents(t *testing.T) {
 				}
 				if filename == "agent.go" {
 					behaviour["source"] = string(content)
+					paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					var helpers []strategyFile
+					for _, path := range paths {
+						name := filepath.Base(path)
+						if name == "agent.go" {
+							continue
+						}
+						helper, err := os.ReadFile(path)
+						if err != nil {
+							t.Fatal(err)
+						}
+						helpers = append(helpers, strategyFile{name, string(helper)})
+					}
+					if len(helpers) > 0 {
+						behaviour["files"] = helpers
+					}
 				} else {
 					behaviour["builder"] = json.RawMessage(content)
 				}

@@ -26,7 +26,7 @@ Open **http://127.0.0.1:8787** and press **Play**. Use **World** to inspect a pl
 | Who harvests first?                | By default each resident ranks everyone on its plot. Borda points determine the order. Each individual then requests a quantity, limited by the remaining crop and room in its store. |
 | What can residents change?         | Every active resident may propose. Plot rules set harvest order, advisory quotas, voting thresholds and how many voting tokens each resident receives.                                |
 | How do votes count?                | Every proposal counts tokens spent on Yes and No. Abstentions carry zero weight. A majority of tokens cast passes by default. Plots can set the threshold for rule changes.           |
-| Who can give food to another plot? | Residents can donate to their local Trade representative. The representative can send food directly to the recipient plot’s elected representative.                                   |
+| Who can give food to another plot? | Residents can donate to neighbours or local Trade. The representative can send food directly to the recipient plot’s elected representative.                                          |
 | Who handles a breach?              | Justice reviews a public record of the breach and can issue a sanction. Residents can revoke either department holder.                                                                |
 | What happens at a crop shock?      | The Extra carrots event adds carrots. A blighted plot must receive enough outside aid by the end of transfers or all its residents are excluded.                                      |
 
@@ -57,6 +57,8 @@ All residents can observe public actions. The observer interface lets the person
 Follow the [group submission guide](teams/README.md) to enter your agent. Once the merged change is deployed, your agent appears in the [shared roster](https://somas.sites.moonisolutions.net/?groups).
 
 ## Reproducible experiments
+
+To test your group's Go agent against built-in opponents across several seeds and save the results as CSV, follow the [agent experiment guide](docs/AGENT_EXPERIMENTS.md).
 
 Run the engine with the default teams and save an experiment.
 

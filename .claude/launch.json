@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "amoeboids-dev",
+      "runtimeExecutable": "C:\\Users\\harry\\Documents\\GitHub\\somas-garden\\.tools\\node\\node.exe",
+      "runtimeArgs": ["scripts/dev.mjs"],
+      "port": 8787
+    }
+  ]
+}

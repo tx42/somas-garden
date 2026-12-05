@@ -302,7 +302,7 @@ func roundMind(x float64) float64 { return math.Round(x*1e6) / 1e6 }
 func (w *World) event(kind string, actor, plot int, message string, amount float64, members ...int) Event {
 	w.nextEvent++
 	e := Event{ID: w.nextEvent, Month: w.Month, Day: w.Day, AbsoluteDay: w.AbsoluteDay, Phase: w.Phase, Kind: kind, Actor: actor, Plot: plot, Message: message, Amount: amount, Target: -1, Members: append([]int(nil), members...), Breach: kind == "ration_breach"}
-	if len(members) == 1 && (kind == "gift" || kind == "donation" || kind == "received") {
+	if len(members) == 1 && (kind == "gift" || kind == "donation" || kind == "resident_donation" || kind == "received") {
 		e.Target = members[0]
 	}
 	if actor >= 0 && actor < len(w.Agents) {

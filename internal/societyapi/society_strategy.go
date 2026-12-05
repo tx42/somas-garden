@@ -16,7 +16,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +32,10 @@ import (
 // A worker receives one JSON value at a time; no agent ever receives another's
 // memory or a reference into the authoritative world.
 func validateSocietySource(source string) error {
+	return validateSocietyFile("agent.go", source, true)
+}
+
+func validateSocietyFile(filename, source string, entry bool) error {
 	if len(source) == 0 || len(source) > 65536 {
 		return errors.New("choose a Go strategy between 1 byte and 64 KB")
 	}
@@ -38,7 +44,7 @@ func validateSocietySource(source string) error {
 			return errors.New("compiler directives are not supported in strategies")
 		}
 	}
-	f, e := parser.ParseFile(token.NewFileSet(), "agent.go", source, parser.AllErrors)
+	f, e := parser.ParseFile(token.NewFileSet(), filename, source, parser.AllErrors)
 	if e != nil {
 		return e
 	}
@@ -72,12 +78,15 @@ func validateSocietySource(source string) error {
 			if x.Name.Name == "main" || x.Name.Name == "init" {
 				return errors.New("the runtime supplies main; init functions are not supported")
 			}
-			if x.Name.Name == "Decide" {
+			if x.Name.Name == "Decide" && x.Recv == nil {
+				if !entry {
+					return errors.New("define Decide in agent.go")
+				}
 				found = true
 			}
 		}
 	}
-	if !found {
+	if entry && !found {
 		return errors.New("provide func Decide(v View) Action")
 	}
 	var invalid error
@@ -178,9 +187,64 @@ func main() {
 `
 
 type strategyRecord struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Source string `json:"source"`
+	ID     string         `json:"id"`
+	Name   string         `json:"name"`
+	Source string         `json:"source"`
+	Files  []strategyFile `json:"files,omitempty"`
+}
+
+type strategyFile [2]string
+
+func (f *strategyFile) UnmarshalJSON(data []byte) error {
+	var pair []string
+	if err := json.Unmarshal(data, &pair); err != nil || len(pair) != 2 {
+		return errors.New("each Go helper must be a [filename, source] pair of strings")
+	}
+	*f = strategyFile{pair[0], pair[1]}
+	return nil
+}
+
+var strategyHelperName = regexp.MustCompile(`^[a-z][a-z0-9_]*\.go$`)
+var windowsDeviceHelper = regexp.MustCompile(`^(con|prn|aux|nul|com[1-9]|lpt[1-9])\.go$`)
+
+func newStrategyRecord(name, source string, files []strategyFile) strategyRecord {
+	slices.SortFunc(files, func(a, b strategyFile) int { return strings.Compare(a[0], b[0]) })
+	return strategyRecord{Name: name, Source: source, Files: files}
+}
+
+func (rec strategyRecord) validate() error {
+	if err := validateSocietySource(rec.Source); err != nil {
+		return err
+	}
+	size := len(rec.Source)
+	previous := ""
+	for _, file := range rec.Files {
+		name, source := file[0], file[1]
+		if name <= previous || !strategyHelperName.MatchString(name) || windowsDeviceHelper.MatchString(name) ||
+			name == "agent.go" || name == "wrapper.go" || strings.HasSuffix(name, "_test.go") {
+			return fmt.Errorf("invalid, duplicate, or unordered Go helper %q", name)
+		}
+		previous = name
+		size += len(source)
+		if size > 65536 {
+			return errors.New("strategy Go sources exceed 64 KiB combined")
+		}
+		if err := validateSocietyFile(name, source, false); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// Keep IDs for existing single-file strategies and include each helper's
+// filename and content hash for multi-file coursework strategies.
+func (rec strategyRecord) digest() [32]byte {
+	hash := sha256.New()
+	_, _ = io.WriteString(hash, rec.Name+"\x00"+rec.Source)
+	for _, file := range rec.Files {
+		_, _ = fmt.Fprintf(hash, "\x00%s\x00%x", file[0], sha256.Sum256([]byte(file[1])))
+	}
+	return [32]byte(hash.Sum(nil))
 }
 
 var strategyBuildMu sync.Mutex
@@ -197,7 +261,7 @@ func strategyExecutable(dir string) string {
 	return filepath.Join(dir, name)
 }
 func buildSocietyStrategy(rec strategyRecord) error {
-	if e := validateSocietySource(rec.Source); e != nil {
+	if e := rec.validate(); e != nil {
 		return e
 	}
 	strategyBuildMu.Lock()
@@ -212,7 +276,7 @@ func compileStrategy(rec strategyRecord) error {
 	if e != nil {
 		return e
 	}
-	digest := sha256.Sum256([]byte(rec.Name + "\x00" + rec.Source))
+	digest := rec.digest()
 	if builtStrategies[dir] == digest {
 		_, binaryErr := os.Stat(strategyExecutable(dir))
 		_, metadataErr := os.Stat(filepath.Join(dir, "strategy.json"))
@@ -235,7 +299,15 @@ func compileStrategy(rec strategyRecord) error {
 	if binary == "" {
 		binary = "go"
 	}
-	cmd := exec.CommandContext(ctx, binary, "build", "-trimpath", "-o", strategyExecutable(dir), filepath.Join(dir, "agent.go"), filepath.Join(dir, "wrapper.go"))
+	args := []string{"build", "-trimpath", "-o", strategyExecutable(dir), filepath.Join(dir, "agent.go"), filepath.Join(dir, "wrapper.go")}
+	for _, file := range rec.Files {
+		path := filepath.Join(dir, file[0])
+		if err := os.WriteFile(path, []byte(file[1]), 0600); err != nil {
+			return err
+		}
+		args = append(args, path)
+	}
+	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOTOOLCHAIN=local")
 	output, e := cmd.CombinedOutput()
 	if e != nil {
@@ -265,19 +337,20 @@ func compileStrategy(rec strategyRecord) error {
 
 // Imports are immutable workspace copies. Loading the same name and source
 // reuses its strategy, so a later repository change cannot affect an existing run.
-func importGroupStrategy(name, source string) (string, error) {
-	if err := validateSocietySource(source); err != nil {
+func importGroupStrategy(rec strategyRecord) (string, error) {
+	if err := rec.validate(); err != nil {
 		return "", err
 	}
-	digest := sha256.Sum256([]byte(name + "\x00" + source))
-	rec := strategyRecord{fmt.Sprintf("%x", digest[:16]), name, source}
+	digest := rec.digest()
+	rec.ID = fmt.Sprintf("%x", digest[:16])
 	strategyBuildMu.Lock()
 	defer strategyBuildMu.Unlock()
 	dir := strategyDir(rec.ID)
 	b, err := os.ReadFile(filepath.Join(dir, "strategy.json"))
 	if err == nil {
 		var existing strategyRecord
-		if json.Unmarshal(b, &existing) != nil || existing != rec {
+		if json.Unmarshal(b, &existing) != nil || existing.ID != rec.ID || existing.Name != rec.Name ||
+			existing.Source != rec.Source || !slices.Equal(existing.Files, rec.Files) {
 			return "", errors.New("saved group behaviour could not be verified")
 		}
 	} else if !os.IsNotExist(err) {
@@ -299,6 +372,7 @@ func ImportGroupBehaviour(input io.Reader) (any, error) {
 	var in struct {
 		Name    string           `json:"name"`
 		Source  *string          `json:"source"`
+		Files   []strategyFile   `json:"files"`
 		Policy  string           `json:"policy"`
 		Builder *society.Builder `json:"builder"`
 	}
@@ -312,13 +386,13 @@ func ImportGroupBehaviour(input io.Reader) (any, error) {
 		if in.Builder != nil || in.Policy != "" {
 			return nil, errors.New("choose one behaviour format")
 		}
-		id, err := importGroupStrategy(in.Name, *in.Source)
+		id, err := importGroupStrategy(newStrategyRecord(in.Name, *in.Source, in.Files))
 		if err != nil {
 			return nil, err
 		}
 		return map[string]string{"name": in.Name, "id": id}, nil
 	}
-	if in.Builder == nil {
+	if len(in.Files) != 0 || in.Builder == nil {
 		return nil, errors.New("choose a Go file or a builder behaviour")
 	}
 	if in.Policy == "" {
@@ -387,18 +461,20 @@ func strategyAPI(w http.ResponseWriter, r *http.Request, parts []string) {
 		return
 	}
 	in := struct {
-		Name   string `json:"name"`
-		Source string `json:"source"`
+		Name   string         `json:"name"`
+		Source string         `json:"source"`
+		Files  []strategyFile `json:"files"`
 	}{}
 	if e := decodeSociety(w, r, &in); e != nil {
 		apiError(w, 400, e)
 		return
 	}
 	if len(strings.TrimSpace(in.Name)) == 0 || len(in.Name) > 80 {
-		apiError(w, 400, errors.New("give the strategy a name of 1–80 characters"))
+		apiError(w, 400, errors.New("give the strategy a name of 1–80 bytes"))
 		return
 	}
-	rec := strategyRecord{newRunID(), in.Name, in.Source}
+	rec := newStrategyRecord(in.Name, in.Source, in.Files)
+	rec.ID = newRunID()
 	if e := buildSocietyStrategy(rec); e != nil {
 		_ = os.RemoveAll(strategyDir(rec.ID))
 		apiError(w, 400, e)

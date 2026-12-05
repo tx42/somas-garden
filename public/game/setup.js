@@ -573,16 +573,29 @@ export class Setup {
     this.team = team;
     const t = this.draft.teams[team];
     this.strategy = copy(t.builder || defaultBuilder());
+    this.go = { source: "", files: [], status: "", loading: false };
     this.mode = t.strategyId ? "go" : "simple";
     this.renderStrategy();
     $("strategy-dialog").showModal();
-    if (t.strategyId) {
-      try {
-        const stored = await this.app.api(`/strategies/${t.strategyId}`);
-        this.strategy._source = stored.source || "";
-        const area = $("go-source");
-        if (area && !area.value) area.value = this.strategy._source;
-      } catch {}
+    if (t.strategyId)
+      await this.loadGoSources(() => this.app.api(`/strategies/${t.strategyId}`));
+  }
+  async loadGoSources(read) {
+    const go = this.go;
+    go.loading = true;
+    go.status = "Reading Go files…";
+    this.renderStrategy();
+    try {
+      const { source, files = [] } = await read();
+      go.source = source;
+      go.files = files;
+      go.status = "";
+    } catch (error) {
+      go.status = error.message;
+    } finally {
+      go.loading = false;
+      if (this.go === go && this.mode === "go" && $("strategy-dialog").open)
+        this.renderStrategy();
     }
   }
   renderStrategy() {
@@ -671,11 +684,11 @@ export class Setup {
         )}</div><button type="button" class="btn" id="add-rule">${icon("plus")}Add a rule</button>
         <label class="field wide" style="margin-top:18px"><span>Standing proposals</span><textarea class="code" id="standing" style="min-height:110px" spellcheck="false">${esc(JSON.stringify(b.proposals || [], null, 2))}</textarea><small>Proposal inputs submitted in the Motions phase, using the policy catalogue's keys.</small></label>`;
     if (this.mode === "go")
-      body = `<p class="note" style="margin-bottom:12px">Import your team’s Go file into this workspace. For a shared match, follow the <a class="link" href="${teamGuide}" target="_blank" rel="noopener noreferrer">GitHub submission guide</a>. Each of the ${fmt(t.copies || this.draft.settings.copies)} copies keeps independent memory.</p><div style="display:flex;gap:10px;align-items:center;margin-bottom:12px"><label class="btn">Choose a .go file<input type="file" id="go-file" accept=".go,text/plain" class="visually-hidden"/></label><a class="link" style="color:var(--focus)" href="/society-example.go" download>Download the example</a></div><textarea class="code" id="go-source" spellcheck="false" placeholder="Paste Go source here">${esc(b._source || "")}</textarea><p class="note" id="go-status" style="margin-top:8px">Used only once it compiles.</p>`;
+      body = `<p class="note" style="margin-bottom:12px">Choose one Go file, or select agent.go and all its helpers together. A new selection replaces the whole set. <a class="link" href="${teamGuide}" target="_blank" rel="noopener noreferrer">GitHub submission guide</a></p><div style="display:flex;gap:10px;align-items:center;margin-bottom:12px"><label class="btn">Choose Go files<input type="file" id="go-file" accept=".go,text/plain" multiple ${this.go.loading ? "disabled" : ""} class="visually-hidden"/></label><a class="link" style="color:var(--focus)" href="/society-example.go" download>Download the example</a></div>${this.go.files.length ? `<p class="note" id="go-helpers">This copy includes ${this.go.files.map(([name]) => `<code>${esc(name)}</code>`).join(", ")}.</p>` : ""}<textarea class="code" id="go-source" aria-label="Go entry file" spellcheck="false" ${this.go.loading ? "disabled" : ""} placeholder="Paste Go source here">${esc(this.go.source)}</textarea><p class="note" role="status" id="go-status" style="margin-top:8px">${esc(this.go.status)}</p>`;
     dlg.innerHTML = `<div class="dlg-head"><h2 id="strategy-title">${esc(t.name)}</h2><button class="icon-button" data-close aria-label="Close">${icon("close")}</button></div>
       <div class="dlg-tabs">${modes.map(([id, n]) => `<button data-mode="${id}" class="${this.mode === id ? "active" : ""}">${n}</button>`).join("")}</div>
       <div class="dlg-body">${body}</div>
-      <div class="dlg-foot"><p>${t.coursework ? "Saving makes a personal copy of this group’s behaviour." : "Applies to the next world you create."}</p><button class="btn primary" id="save-strategy">Save behaviour</button></div>`;
+      <div class="dlg-foot"><p>${t.coursework ? "Saving makes a personal copy of this group’s behaviour." : "Applies to the next world you create."}</p><button class="btn primary" id="save-strategy" ${this.mode === "go" && this.go.loading ? "disabled" : ""}>Save behaviour</button></div>`;
     dlg.querySelector("[data-close]").onclick = () => dlg.close();
     dlg.querySelectorAll("[data-mode]").forEach(
       (el) =>
@@ -717,8 +730,24 @@ export class Setup {
         }),
     );
     $("go-file")?.addEventListener("change", async (e) => {
-      const f = e.target.files[0];
-      if (f) $("go-source").value = b._source = await f.text();
+      const selected = Array.from(e.target.files);
+      if (!selected.length) return;
+      this.capture();
+      await this.loadGoSources(async () => {
+        const entry =
+          selected.length === 1
+            ? selected[0]
+            : selected.find((f) => f.name === "agent.go");
+        if (!entry) throw new Error("Include agent.go when selecting multiple files.");
+        if (selected.reduce((bytes, f) => bytes + f.size, 0) > 65536)
+          throw new Error("Go files must fit within 64 KiB combined.");
+        const source = await entry.text();
+        const files = await Promise.all(
+          selected.filter((f) => f !== entry).map(async (f) => [f.name, await f.text()]),
+        );
+        files.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        return { source, files };
+      });
     });
     $("save-strategy").onclick = () => this.saveStrategy();
   }
@@ -749,7 +778,7 @@ export class Setup {
         if (!Array.isArray(this.strategy.proposals))
           throw new Error("Standing proposals must be a list in [ ].");
       }
-      if (this.mode === "go") this.strategy._source = $("go-source").value;
+      if (this.mode === "go") this.go.source = $("go-source").value;
       return true;
     } catch (error) {
       toast(`Check the action format: ${error.message}`, true);
@@ -763,17 +792,20 @@ export class Setup {
     button.disabled = true;
     try {
       if (this.mode === "go") {
-        const source = this.strategy._source?.trim();
-        if (!source) throw new Error("Choose a Go file or paste its source first.");
+        const { source, files } = this.go;
+        if (!source.trim())
+          throw new Error("Choose a Go file or paste its source first.");
         $("go-status").textContent = "Compiling…";
-        const result = await this.app.api("/strategies", { name: team.name, source });
+        const result = await this.app.api("/strategies", {
+          name: team.name,
+          source,
+          ...(files.length ? { files } : {}),
+        });
         team.strategyId = result.id;
         delete team.builder;
         team.policy = "custom";
       } else {
-        const b = copy(this.strategy);
-        delete b._source;
-        team.builder = b;
+        team.builder = copy(this.strategy);
         delete team.strategyId;
         team.policy = "builder";
       }

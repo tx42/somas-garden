@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-const go = (harvest) =>
+const entry = "package main\nfunc Decide(v View) Action { return chooseHarvest() }\n";
+const harvestHelper = (harvest) =>
   `package main
-func Decide(v View) Action { return Action{Harvest: ${harvest}, Eat: 2} }
+func chooseHarvest() Action { return Action{Harvest: ${harvest}, Eat: 2} }
 `;
 const builder = (harvest) => JSON.stringify({ harvest, eat: 2, fallback: "minimalist" });
 
@@ -14,8 +15,10 @@ export async function seedTestTeams(teamsDir) {
     await mkdir(dir, { recursive: true });
     const name = group === 1 ? "Orchard keepers" : `Group ${group} team`;
     await writeFile(join(dir, "team.json"), JSON.stringify({ name }));
-    if (group === 1) await writeFile(join(dir, "agent.go"), go(3));
-    else if (group < 6) await writeFile(join(dir, "builder.json"), builder(2));
+    if (group === 1) {
+      await writeFile(join(dir, "agent.go"), entry);
+      await writeFile(join(dir, "harvest.go"), harvestHelper(3));
+    } else if (group < 6) await writeFile(join(dir, "builder.json"), builder(2));
   }
 }
 
@@ -99,8 +102,8 @@ export async function checkGroupLibrary(browser, origin, teamsDir) {
     await page.waitForURL(
       (url) => url.searchParams.get("run") === runId && !url.searchParams.has("groups"),
     );
-    // The running match keeps its selected behaviour after the repository changes.
-    await writeFile(join(teamsDir, "group-1", "agent.go"), go(5));
+    // A helper-only change creates a new submission while the live match keeps its copy.
+    await writeFile(join(teamsDir, "group-1", "harvest.go"), harvestHelper(5));
     const response = await page.request.post(`${origin}/api/society/runs/${runId}/step`, {
       data: { count: 3 },
     });
@@ -151,6 +154,13 @@ export async function checkGroupLibrary(browser, origin, teamsDir) {
     assert.equal(await sources.getByRole("row", { name: /Group 3 team/ }).count(), 0);
     const latest = await listOn(() => page.goto(`${origin}/?groups`));
     assert.notEqual(latest[0].revision, selected[0].revision);
+    const imported = await page.request.post(`${groupsURL}/1/use`, {
+      data: { revision: latest[0].revision },
+    });
+    assert.ok(imported.ok(), await imported.text());
+    const updated = await imported.json();
+    assert.notEqual(updated.id, snapshot.teams[0].strategyId);
+    assert.equal(updated.coursework.revision, latest[0].revision);
     assert.deepEqual(errors, []);
   } finally {
     await page.close();

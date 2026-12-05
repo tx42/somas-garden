@@ -446,6 +446,10 @@ function localStory(app, plotId) {
         actions.push(`${plural(incoming, "carrot")} received from other plots`);
       if (sumOf("donation"))
         actions.push(`${plural(sumOf("donation"), "carrot")} donated locally`);
+      if (sumOf("resident_donation"))
+        actions.push(
+          `${plural(sumOf("resident_donation"), "carrot")} given between residents`,
+        );
       if (sumOf("gift"))
         actions.push(`${plural(sumOf("gift"), "carrot")} gifted by Trade`);
       if (count("justice_order"))
@@ -611,7 +615,10 @@ function activityView(app, plotId) {
         continue;
       }
       const amount = list.reduce((t, e) => t + (e.amount || 0), 0);
-      const names = list.filter((e) => e.actor >= 0).map((e) => agentName(ix, e.actor));
+      // One resident can appear several times, e.g. when it donates to several neighbours.
+      const names = [
+        ...new Set(list.filter((e) => e.actor >= 0).map((e) => agentName(ix, e.actor))),
+      ];
       const who = names.length
         ? `${names.slice(0, 3).join(", ")}${names.length > 3 ? ` and ${names.length - 3} more` : ""}`
         : "";
@@ -623,6 +630,7 @@ function activityView(app, plotId) {
           excluded: `${who} excluded`,
           received: `${who} received ${plural(amount, "carrot")}`,
           donation: `${plural(amount, "carrot")} donated to Trade`,
+          resident_donation: `${who} gave ${plural(amount, "carrot")} to neighbours`,
           gift: `${plural(amount, "carrot")} gifted by Trade`,
           harvest_order: list[0].message,
           blight: list[0].message,

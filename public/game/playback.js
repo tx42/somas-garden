@@ -29,7 +29,7 @@ export function phaseWeight(s) {
     case "voting":
       return (s.proposals || []).some((p) => p.closes === s.absoluteDay) ? 1.6 : 0.4;
     case "transfers":
-      return has("gift") || has("donation") ? 0.7 : 0.35;
+      return has("gift") || has("donation") || has("resident_donation") ? 0.7 : 0.35;
     case "eating":
       return 1.05;
     case "close":

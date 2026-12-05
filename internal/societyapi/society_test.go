@@ -245,6 +245,94 @@ func Decide(v View) Action { for {} }`}
 	}
 }
 
+func TestPrivateStrategyCopiesStoredGoHelpers(t *testing.T) {
+	t.Setenv("SELFORG_ENGINE_SECRET", "test-society-secret")
+	t.Setenv("SOCIETY_DATA_DIR", t.TempDir())
+	goName := "go"
+	if runtime.GOOS == "windows" {
+		goName += ".exe"
+	}
+	t.Setenv("GO_BINARY", filepath.Join(runtime.GOROOT(), "bin", goName))
+	source := "package main\nfunc Decide(v View) Action { return choose(v) }"
+	helpers := []strategyFile{
+		{"choose.go", "package main\nfunc choose(v View) Action { return Action{Harvest: amount} }"},
+		{"values.go", "package main\nconst amount = 3"},
+	}
+	request := func(path, name, source string, files any) map[string]json.RawMessage {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"name": name, "source": source, "files": files})
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, result := societyRequest(t, "POST", path, string(body))
+		if code < 200 || code >= 300 {
+			t.Fatalf("POST %s returned %d: %s", path, code, result["error"])
+		}
+		return result
+	}
+	group := request("strategies/import", "Class agent", source, helpers)
+	var groupID string
+	if err := json.Unmarshal(group["id"], &groupID); err != nil {
+		t.Fatal(err)
+	}
+	code, stored := societyRequest(t, "GET", "strategies/"+groupID, "")
+	var files []strategyFile
+	if code != 200 || json.Unmarshal(stored["files"], &files) != nil || !slices.Equal(files, helpers) {
+		t.Fatal("imported group lost source files")
+	}
+	// File picker order and group directory order do not affect the saved copy.
+	slices.Reverse(files)
+	copied := request("strategies", "Private copy", source, files)
+	var copyID string
+	if json.Unmarshal(copied["id"], &copyID) != nil || !validRunID(copyID) || copyID == groupID {
+		t.Fatal("expected a distinct private strategy ID")
+	}
+	code, stored = societyRequest(t, "GET", "strategies/"+copyID, "")
+	if code != 200 || json.Unmarshal(stored["files"], &files) != nil || !slices.Equal(files, helpers) {
+		t.Fatal("private copy lost source files")
+	}
+	// Rebuilding from its saved source must require neither the group folder
+	// nor the executable produced during setup.
+	if err := os.Remove(strategyExecutable(strategyDir(copyID))); err != nil {
+		t.Fatal(err)
+	}
+	run := fmt.Sprintf(`{"settings":{"copies":1,"plots":1},"teams":[{"name":"Private copy","policy":"custom","strategyId":%q}]}`, copyID)
+	code, reply := societyRequest(t, "POST", "runs", run)
+	var runID string
+	if code != 201 || json.Unmarshal(reply["id"], &runID) != nil {
+		t.Fatalf("recompile failed: %d %s", code, reply["error"])
+	}
+	defer forgetSocietyRun(runID)
+	code, reply = societyRequest(t, "POST", "runs/"+runID+"/step", `{"count":3}`)
+	var snap society.Snapshot
+	if code != 200 || json.Unmarshal(reply["snapshot"], &snap) != nil || len(snap.Agents) != 1 || snap.Agents[0].Harvested != 3 {
+		t.Fatal("the private copy did not run its helpers")
+	}
+}
+
+func TestPrivateStrategyValidatesHelpers(t *testing.T) {
+	t.Setenv("SELFORG_ENGINE_SECRET", "test-society-secret")
+	t.Setenv("SOCIETY_DATA_DIR", t.TempDir())
+	for _, tc := range []struct {
+		files [][]string
+		want  string
+	}{
+		{[][]string{{"one.go", "package main", "unexpected"}}, "[filename, source]"},
+		{[][]string{{"one.go", "package main"}, {"one.go", "package main"}}, "duplicate"},
+		{[][]string{{"aux.go", "package main"}}, "invalid"},
+		{[][]string{{"one.go", strings.Repeat(" ", 65536)}}, "64 KiB combined"},
+		{[][]string{{"one.go", "package main\nvar answer = 1"}}, "package variables"},
+	} {
+		for _, path := range []string{"strategies", "strategies/import"} {
+			body, _ := json.Marshal(map[string]any{"name": "Test", "source": "package main\nfunc Decide(v View) Action { return Action{} }", "files": tc.files})
+			code, reply := societyRequest(t, "POST", path, string(body))
+			if code != 400 || !strings.Contains(string(reply["error"]), tc.want) {
+				t.Errorf("%s: expected %q, got %d %s", path, tc.want, code, reply["error"])
+			}
+		}
+	}
+}
+
 func TestDownloadableStrategyRunsThroughWorker(t *testing.T) {
 	t.Setenv("SOCIETY_DATA_DIR", t.TempDir())
 	binary := "go"
@@ -278,6 +366,43 @@ func TestDownloadableStrategyRunsThroughWorker(t *testing.T) {
 	v.Phase = "transfers"
 	if got := worker.Decide(v); got.Gift == nil || got.Gift.To != 4 || got.Gift.Amount != 2 {
 		t.Fatalf("example gift = %+v", got)
+	}
+}
+
+func TestImportedStrategyCanDonateToResidents(t *testing.T) {
+	t.Setenv("SOCIETY_DATA_DIR", t.TempDir())
+	binary := "go"
+	if runtime.GOOS == "windows" {
+		binary = "go.exe"
+	}
+	t.Setenv("GO_BINARY", filepath.Join(runtime.GOROOT(), "bin", binary))
+	source := `package main
+
+func Decide(v View) Action {
+	var a Action
+	if v.Phase != "transfers" {
+		return a
+	}
+	for _, id := range v.Plots[v.Self.Plot].Residents {
+		if id != v.Self.ID {
+			a.Donations = append(a.Donations, Offer{To: id, Amount: 1})
+		}
+	}
+	return a
+}
+`
+	rec := strategyRecord{ID: newRunID(), Name: "Sharers", Source: source}
+	if err := buildSocietyStrategy(rec); err != nil {
+		t.Fatal(err)
+	}
+	worker := &strategyWorker{id: rec.ID, budget: time.Second}
+	defer worker.Close()
+	v := society.Observation{Phase: "transfers", Day: 2, Self: society.Agent{ID: 8, Plot: 0, Food: 6}, Settings: society.DefaultSettings(), Plots: []society.PlotView{
+		{ID: 0, Residents: []int{0, 8, 3}},
+	}}
+	want := []society.Offer{{To: 0, Amount: 1}, {To: 3, Amount: 1}}
+	if got := worker.Decide(v); !slices.Equal(got.Donations, want) {
+		t.Fatalf("imported donations = %+v, want %+v", got.Donations, want)
 	}
 }
 

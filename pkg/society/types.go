@@ -168,6 +168,7 @@ type Decision struct {
 	PlotChoice     *int               `json:"plotChoice,omitempty"`
 	HarvestRanking []int              `json:"harvestRanking,omitempty"`
 	Donate         int                `json:"donate,omitempty"`
+	Donations      []Offer            `json:"donations,omitempty"` // direct gifts to residents of the same plot
 	Gift           *Offer             `json:"gift,omitempty"`
 	OrderedVotes   []VoteChoice       `json:"orderedVotes,omitempty"`
 	Error          string             `json:"error,omitempty"`

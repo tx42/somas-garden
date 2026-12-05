@@ -18,3 +18,14 @@ hosted-public/
 
 runner/society-config.json
 runner/society-groups.json
+
+# Local experiment output (keep the harness, configs and analysis source tracked).
+experiments/**/__pycache__/
+experiments/**/results/
+experiments/**/results.csv
+experiments/**/results-*.csv
+experiments/**/*-results.csv
+experiments/**/*.svg
+experiments/**/RESULTS.md
+experiments/**/BLIGHT_PLOT_RESULTS.md
+experiments/agenttest/build-*/

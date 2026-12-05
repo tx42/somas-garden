@@ -1,16 +1,29 @@
 //go:build agent
 
 // somas:api=9
-// Dialists v3. Our team's dials are fixed at:
-// entrepreneurial 1, power 0.1, generosity 0.5, restraint 0.4.
+// Dialists v5. Our team's dials are fixed at:
+// entrepreneurial 0.1, power 0.1, generosity 0.6, restraint 0.4.
+// Re-tuned on the current rules; each dial is the middle of its tied range.
+// v5 adds insured appetite and a last-day feast (see README).
 package main
 
 import "math"
 
 const (
-	generosity = 0.5
-	restraint  = 0.4
+	entrepreneurial = 0.1
+	generosity      = 0.6
+	restraint       = 0.4
+	// Insured appetite: once our Trade rep holds enough carrots to rescue a
+	// blighted plot, ordinary residents eat this share of their surplus.
+	appetite  = 0.5
+	insurance = 0.5 // relief fund, as a share of the largest other plot's residents
 )
+
+// chance is a private draw in [0, 1). The salt keeps separate choices
+// independent of each other.
+func chance(v View, salt int64) float64 {
+	return NewRandom(v.RandomSeed*31 + salt).Float64()
+}
 
 func Decide(v View) Action {
 	a := Action{}
@@ -37,14 +50,15 @@ func Decide(v View) Action {
 		a.Harvest = harvest(v)
 	case "pledges":
 		// help pay for founding a government
-		if !plot.Government {
+		if !plot.Government && chance(v, 1) < entrepreneurial {
 			pledge := math.Min(freeMind(v)-v.Settings.ProposalCost, v.Settings.GovernmentCost/4)
 			if pledge > 0 {
 				a.Pledge = map[string]float64{"local": pledge}
 			}
 		}
 	case "proposals":
-		if p, ok := nextMotion(v); ok {
+		// one motion from a few of us is enough; the rest save their mind
+		if p, ok := nextMotion(v); ok && chance(v, 2) < entrepreneurial {
 			if freeMind(v) >= v.Settings.ProposalCost {
 				a.Proposals = []Proposal{p}
 			}
@@ -55,6 +69,15 @@ func Decide(v View) Action {
 		give(v, &a)
 	case "eating":
 		a.Eat = min(need, v.Self.Food)
+		if v.Day == v.Settings.Days {
+			// Last day of the month: stores are cleared at the reset, so eat
+			// everything left. Blight relief has already been sent.
+			a.Eat = v.Self.Food
+		} else if fundReady(v) {
+			// Keep one day's food in reserve and eat part of the rest.
+			extra := int(math.Round(appetite * float64(max(0, v.Self.Food-2*need))))
+			a.Eat = min(v.Self.Food, a.Eat+extra)
+		}
 		a.Think = freeMind(v)
 	}
 	return a
@@ -179,15 +202,22 @@ func pending(v View, o Proposal) bool {
 // Back institutions and our quota, oppose anything that weakens them.
 func votes(v View) []VoteChoice {
 	var out []VoteChoice
-	for _, q := range v.Proposals {
+	for i, q := range v.Proposals {
 		if q.Status != "open" || q.Plot != v.Self.Plot || len(out) >= v.Self.VotingTokens {
 			continue
+		}
+		// back an institution only some of the time: one Yes is enough to pass
+		yes := func() string {
+			if chance(v, 100+int64(i)) < entrepreneurial {
+				return "yes"
+			}
+			return ""
 		}
 		choice := ""
 		in := q.Input
 		switch {
 		case in.Kind == "found" || in.Kind == "elect":
-			choice = "yes"
+			choice = yes()
 		case in.Kind == "revoke" || in.Kind == "dissolve":
 			choice = "no"
 		case in.Key == "quota":
@@ -195,14 +225,14 @@ func votes(v View) []VoteChoice {
 			if in.Kind != "policy" || in.Rule.Mode != "limited" {
 				choice = "no"
 			} else if math.Abs(in.Rule.Amount-level) <= 1 {
-				choice = "yes"
+				choice = yes()
 			} else if in.Rule.Amount < level-1 {
 				choice = "no" // too tight, nothing left to donate
 			}
 		case in.Kind == "repeal" && in.Key == "harvestOrder":
 			choice = "no"
 		case in.Kind == "policy" && in.Key == "harvestOrder":
-			choice = "yes"
+			choice = yes()
 			if in.Rule.Mode == "random" {
 				choice = "no"
 			}
@@ -266,4 +296,30 @@ func repNearlyFull(v View, rep int) bool {
 		}
 	}
 	return false
+}
+
+// fundReady: our plot's Trade rep (not us: its store is the relief fund) last
+// showed a store big enough to rescue the largest other plot from a blight.
+func fundReady(v View) bool {
+	p := v.Plots[v.Self.Plot]
+	rep, ok := p.Roles["trade"]
+	if !ok || rep == v.Self.ID {
+		return false
+	}
+	store := -1
+	for _, e := range v.Actions {
+		if e.Actor == rep {
+			store = e.Food
+		}
+	}
+	if store < 0 {
+		return false
+	}
+	largest := 0
+	for _, o := range v.Plots {
+		if o.ID != p.ID {
+			largest = max(largest, len(o.Residents))
+		}
+	}
+	return float64(store) >= insurance*float64(largest)
 }

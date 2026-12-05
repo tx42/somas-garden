@@ -224,6 +224,29 @@ test("ranking, crop events and relief have an observer readout", () => {
     ).headline,
     /4 carrots donated.*2 carrots/,
   );
+  assert.equal(
+    phaseStory(
+      indexSnapshot({
+        ...snapshot,
+        phase: "transfers",
+        events: [{ kind: "resident_donation", amount: 3 }],
+      }),
+    ).headline,
+    "Residents gave 3 carrots to neighbours.",
+  );
+  assert.match(
+    phaseStory(
+      indexSnapshot({
+        ...snapshot,
+        phase: "transfers",
+        events: [
+          { kind: "donation", amount: 4 },
+          { kind: "resident_donation", amount: 1 },
+        ],
+      }),
+    ).headline,
+    /4 carrots donated to Trade.*Residents gave 1 carrot to neighbours\./,
+  );
 });
 test("the hemicycle seats every voter inside the chamber, ordered left to right", () => {
   for (const n of [1, 2, 5, 36, 120, 300]) {

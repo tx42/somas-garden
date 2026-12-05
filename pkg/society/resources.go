@@ -188,6 +188,7 @@ func (w *World) transfers() {
 		}
 		w.transferFood(a, rep, item.d.Donate, "donation")
 	}
+	w.residentDonations(ordered)
 	// Dispatch is limited to food held after local donations. Incoming gifts
 	// cannot be forwarded the same day as a side effect of agent ID ordering.
 	budgets := make(map[int]int)
@@ -214,6 +215,52 @@ func (w *World) transfers() {
 		w.transferFood(a, to, min(gift.Amount, budgets[a.ID]), "gift")
 	}
 	w.resolveBlights()
+}
+
+// residentDonations moves carrots directly between residents of the same plot.
+// Each donor spends only what it held before resident donations began, so a
+// carrot received today cannot be passed on as a side effect of agent ID order.
+func (w *World) residentDonations(ordered []indexedDecision) {
+	budgets := make(map[int]int)
+	for _, item := range ordered {
+		if len(item.d.Donations) > 0 {
+			budgets[item.id] = w.Agents[item.id].Food
+		}
+	}
+	for _, item := range ordered {
+		if len(item.d.Donations) == 0 {
+			continue
+		}
+		a := w.Agents[item.id]
+		if !a.Alive || a.Plot < 0 {
+			continue
+		}
+		// One donation per local recipient bounds the work an agent can request.
+		if len(item.d.Donations) > len(w.residents(a.Plot)) {
+			w.reject(a, "Resident donations can list each local resident at most once")
+			continue
+		}
+		seen := make(map[int]bool, len(item.d.Donations))
+		for _, offer := range item.d.Donations {
+			if offer.Amount <= 0 || offer.To < 0 || offer.To >= len(w.Agents) || offer.To == a.ID || seen[offer.To] {
+				w.reject(a, "A resident donation needs a positive amount and a different recipient, listed once")
+				continue
+			}
+			seen[offer.To] = true
+			to := w.Agents[offer.To]
+			if !to.Alive || to.Plot != a.Plot {
+				w.reject(a, "A resident donation must go to an active resident of the same plot")
+				continue
+			}
+			if budgets[a.ID] <= 0 {
+				w.reject(a, "No carrots left to donate today")
+				continue
+			}
+			before := a.Food
+			w.transferFood(a, to, min(offer.Amount, budgets[a.ID]), "resident_donation")
+			budgets[a.ID] -= before - a.Food
+		}
+	}
 }
 
 func (w *World) transferFood(from, to *Agent, requested int, kind string) {

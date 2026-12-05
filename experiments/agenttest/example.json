@@ -1,0 +1,23 @@
+{
+  "agentName": "ExampleTeam",
+  "firstSeed": 42,
+  "seeds": 8,
+  "agentCopies": 10,
+  "opponentCopies": 10,
+  "opponents": ["sunchaser", "envoy", "baron", "locust", "tinkerer"],
+  "agentParameters": {},
+  "settings": {
+    "plots": 6,
+    "days": 30,
+    "months": 3,
+    "startingStock": 0.8,
+    "weatherPersistence": 0.6,
+    "blightChance": 0.04,
+    "dailyGrowthPercent": 40,
+    "dailyFood": 2
+  },
+  "sweep": {
+    "startingStock": [0.6, 0.8],
+    "blightChance": [0.04, 0.12]
+  }
+}
