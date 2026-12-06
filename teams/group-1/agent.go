@@ -82,6 +82,13 @@ type journal struct {
 	// Trades is how many plots other than Held held a Trade at the last close.
 	// Roles are wiped at placement, so last month is the only readable estimate.
 	Trades int `json:"t,omitempty"`
+	// Seen counts, per agent id, how many months it settled on each plot index
+	// (plot ids and capacities repeat every month). Read by expectedRivals.
+	Seen map[int][]int `json:"pc,omitempty"`
+	// Last is where each agent settled in month LastMonth, folded into Seen at
+	// the next month's day-1 close.
+	Last      map[int]int `json:"pl,omitempty"`
+	LastMonth int         `json:"plm,omitempty"`
 }
 
 // loadJournal rebuilds the table; the marker is recomputed, never trusted from disk.
@@ -105,6 +112,7 @@ func loadJournal(v View) journal {
 	}
 	j.Held = old.Held
 	j.Trades = old.Trades
+	j.Seen, j.Last, j.LastMonth = old.Seen, old.Last, old.LastMonth
 	return j
 }
 
@@ -135,47 +143,17 @@ func ally(j journal, id int) bool {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// SECTION B — memory. Every member keeps the same table; no spy branch is left
-// to keep it secret for.
-//
-// Beside m, n, p: {"profiles":{"57":{"s":{"8":{"fn":2,"ft":6}}}},"supLast":12,
-// "months":0,"score":0}. s is how that agent treated each of our candidates, and
-// it is the only tally the seats read.
+// SECTION B — memory. Beside m, n, p, pc, pl, plm: {"months":0,"score":0}.
+// Nobody tracks how strangers voted: a stranger is a stranger, friend or foe.
 // ─────────────────────────────────────────────────────────────────────────────
 
-// supportRec is how one voter treated one of our Trade candidates.
-type supportRec struct {
-	ForN       int `json:"fn,omitempty"` // Yes on electing the candidate
-	ForTok     int `json:"ft,omitempty"` // tokens on those votes
-	AgainstN   int `json:"an,omitempty"` // No on its election, or Yes on revoking it
-	AgainstTok int `json:"at,omitempty"` // tokens on those votes
-	RivalN     int `json:"rn,omitempty"` // Yes for a rival, same day and office
-}
-
-// profile is one row per agent id: how that agent has treated our candidates.
-type profile struct {
-	Sup map[int]supportRec `json:"s,omitempty"` // key = candidate ID
-}
-
-// memory sits beside m, n, p in v.Memory and holds only what a seat reads.
+// memory sits beside the journal keys in v.Memory.
 type memory struct {
-	Profiles map[int]*profile `json:"profiles"` // key = agent ID
-	SupLast  int              `json:"supLast"`  // watermark of Sup
 	// journal from loadJournal, for ally; not saved here
 	journal `json:"-"`
 	// Kept from public/society-example.go.
 	Months int     `json:"months"` // months completed
 	Score  float64 `json:"score"`  // score at the last month end
-}
-
-// prof returns the profile of id, creating it if needed.
-func (m *memory) prof(id int) *profile {
-	p := m.Profiles[id]
-	if p == nil {
-		p = &profile{}
-		m.Profiles[id] = p
-	}
-	return p
 }
 
 // memLoad reads the saved keys (the journal is tagged "-") and the journal itself.
@@ -184,87 +162,9 @@ func memLoad(v View) memory {
 	if len(v.Memory) > 0 && json.Unmarshal(v.Memory, &m) != nil {
 		m = memory{}
 	}
-	if m.Profiles == nil {
-		m.Profiles = map[int]*profile{}
-	}
 	m.journal = loadJournal(v)
 	return m
 }
-
-// settled: closed in (watermark, today] and actually voted on; never test "passed".
-func settled(status string, electorate int, closes, watermark, today int) bool {
-	return status != "open" && electorate > 0 && closes > watermark && closes <= today
-}
-
-// supUpdate records each voter's stance on our Trade and Justice candidates, and
-// Yes votes for rivals on the same office.
-func supUpdate(m *memory, v View) {
-	type slot struct {
-		plot, day int
-		key       string // office, so Trade and Justice ballots closing the same day never merge
-	}
-	ours := map[slot][]int{} // teammate candidates per plot, day and office
-	for _, q := range v.Proposals {
-		if q == nil || !ourOffice(q.Input.Key) ||
-			!settled(q.Status, len(q.Electorate), q.Closes, m.SupLast, v.AbsoluteDay) {
-			continue
-		}
-		t := q.Input.Target
-		if !ally(m.journal, t) {
-			continue
-		}
-		if q.Input.Kind == "elect" {
-			k := slot{q.Plot, q.Closes, q.Input.Key}
-			ours[k] = append(ours[k], t)
-		}
-		for id, choice := range q.Votes {
-			p := m.prof(id)
-			if p.Sup == nil {
-				p.Sup = map[int]supportRec{}
-			}
-			r := p.Sup[t]
-			tok := q.TokenSpends[id]
-			switch {
-			case q.Input.Kind == "elect" && choice == "yes":
-				r.ForN++
-				r.ForTok += tok
-			case q.Input.Kind == "elect" && choice == "no", q.Input.Kind == "revoke" && choice == "yes":
-				r.AgainstN++
-				r.AgainstTok += tok
-			default:
-				continue
-			}
-			p.Sup[t] = r
-		}
-	}
-	// rivals: a non-teammate for the same office, same plot and day
-	for _, q := range v.Proposals {
-		if q == nil || q.Input.Kind != "elect" || !ourOffice(q.Input.Key) || ally(m.journal, q.Input.Target) ||
-			!settled(q.Status, len(q.Electorate), q.Closes, m.SupLast, v.AbsoluteDay) {
-			continue
-		}
-		for _, t := range ours[slot{q.Plot, q.Closes, q.Input.Key}] {
-			for id, choice := range q.Votes {
-				if choice != "yes" {
-					continue
-				}
-				p := m.prof(id)
-				if p.Sup == nil {
-					p.Sup = map[int]supportRec{}
-				}
-				r := p.Sup[t]
-				r.RivalN++
-				p.Sup[t] = r
-			}
-		}
-	}
-	if v.AbsoluteDay > m.SupLast {
-		m.SupLast = v.AbsoluteDay
-	}
-}
-
-// ourOffice reports whether an office is one we contest.
-func ourOffice(key string) bool { return key == "trade" || key == "justice" }
 
 // memSave merges the journal (if j) and the payload (if m), keeping other keys.
 func memSave(v View, j *journal, m any) json.RawMessage {
@@ -396,11 +296,18 @@ func blind(j journal) bool {
 	return true
 }
 
+// fitPrior is how many months of evidence the capacity share is worth when an
+// agent's own placement history is fitted (Dirichlet smoothing).
+const fitPrior = 2.0
+
 // expectedRivals is how many residents of other tribes a plot should end up with.
-// Both rival placements we can see allocate by capacity and ignore occupancy, and
-// capacity share is order independent — which matters, because placement runs one
-// agent at a time.
-func expectedRivals(v View, plot int) int {
+// Each agent seen before is fitted on its own history: it lands on this plot with
+// probability (times it chose this plot + fitPrior*share) / (months seen +
+// fitPrior), where share is the capacity share. Agents never seen, and every
+// agent in month 1, count at the capacity share alone. Everything read is public
+// and summed in id order, so every member reaches the same number regardless of
+// placement order.
+func expectedRivals(v View, j journal, plot int) int {
 	sum := 0
 	for _, p := range v.Plots {
 		sum += p.Capacity
@@ -408,18 +315,93 @@ func expectedRivals(v View, plot int) int {
 	if sum <= 0 || plot < 0 || plot >= len(v.Plots) {
 		return 0
 	}
+	rivals := rivalCount(v, sum)
+	share := float64(v.Plots[plot].Capacity) / float64(sum)
+	// Last counts only once its month is over, so the forecast (and the banner
+	// built on it) stays the same for every phase of a month.
+	last := j.Last
+	if j.LastMonth >= v.Month {
+		last = nil
+	}
+	ids := make([]int, 0, len(j.Seen)+len(last))
+	for id := range j.Seen {
+		ids = append(ids, id)
+	}
+	for id := range last {
+		if _, ok := j.Seen[id]; !ok {
+			ids = append(ids, id)
+		}
+	}
+	sort.Ints(ids)
+	exp, fitted := 0.0, 0
+	for _, id := range ids {
+		if id == v.Self.ID || ally(j, id) {
+			continue
+		}
+		c, n, hit := j.Seen[id], 0, 0
+		for _, x := range c {
+			n += x
+		}
+		if plot < len(c) {
+			hit = c[plot]
+		}
+		if p, ok := last[id]; ok {
+			n++
+			if p == plot {
+				hit++
+			}
+		}
+		exp += (float64(hit) + fitPrior*share) / (float64(n) + fitPrior)
+		fitted++
+	}
+	if fitted == 0 {
+		return rivals * v.Plots[plot].Capacity / sum
+	}
+	if rest := rivals - fitted; rest > 0 {
+		exp += float64(rest) * share
+	}
+	return int(exp)
+}
+
+// recordPlacement runs once a month, at the day-1 close (everyone has placed,
+// nobody has left yet): it folds the previous month's Last into Seen, then
+// keeps this month's placements in Last until the month is over.
+func recordPlacement(v View, j *journal) {
+	if j.LastMonth >= v.Month {
+		return
+	}
+	if j.Seen == nil {
+		j.Seen = map[int][]int{}
+	}
+	for id, p := range j.Last {
+		c := j.Seen[id]
+		for len(c) <= p {
+			c = append(c, 0)
+		}
+		c[p]++
+		j.Seen[id] = c
+	}
+	j.Last, j.LastMonth = map[int]int{}, v.Month
+	for _, p := range v.Plots {
+		for _, id := range p.Residents {
+			j.Last[id] = p.ID
+		}
+	}
+}
+
+// rivalCount is the number of agents outside our tribe.
+func rivalCount(v View, sum int) int {
 	ours := v.Settings.Copies
-	population := sum / v.Settings.CapacityPerAgent
-	if v.Settings.CapacityPerAgent <= 0 || population < ours {
+	population := 0
+	if v.Settings.CapacityPerAgent > 0 {
+		population = sum / v.Settings.CapacityPerAgent
+	}
+	if population < ours {
 		// The settings do not let us read the population, so assume every tribe is
 		// our size.
 		population = ours * max(1, len(v.Plots))
 	}
-	rivals := population - ours
-	if rivals < 0 {
-		rivals = 0
-	}
-	return rivals * v.Plots[plot].Capacity / sum
+	return max(0, population-ours)
 }
 
 // reliefBandwidth is the carrots we expect to plant into a blighted plot in one
@@ -459,7 +441,7 @@ func lmax(v View, j journal, plot int) int {
 // capped so our own bodies plus the other tribes' still fit under lmax.
 func quota(v View, j journal, plot int) int {
 	target := int(math.Round(clusterTarget(v, j) * float64(v.Settings.Copies)))
-	if room := lmax(v, j, plot) - expectedRivals(v, plot); room < target {
+	if room := lmax(v, j, plot) - expectedRivals(v, j, plot); room < target {
 		target = room
 	}
 	return max(0, min(target, v.Settings.Copies-outpostCrew))
@@ -499,16 +481,23 @@ func heldPlot(j journal) int {
 // arrive, ties to the bigger field. Last month's banner keeps the post unless
 // another plot offers bannerMargin more. Every plot is ranked even when none has
 // room left, so a banner always names the plot the outposts should fund.
+//
+// It is chosen once, at placement, and saved as Held; every later phase of the
+// month reads Held back, so a forecast or Trades count that moves mid-month
+// cannot move the banner off the plot the tribe is standing on.
 func banner(v View, j journal) int {
+	if h := heldPlot(j); v.Phase != "placement" && h >= 0 && h < len(v.Plots) {
+		return h
+	}
 	best, bestRoom := -1, 0
 	for _, p := range v.Plots {
-		r := lmax(v, j, p.ID) - expectedRivals(v, p.ID)
+		r := lmax(v, j, p.ID) - expectedRivals(v, j, p.ID)
 		if best < 0 || r > bestRoom || (r == bestRoom && p.Capacity > v.Plots[best].Capacity) {
 			best, bestRoom = p.ID, r
 		}
 	}
 	if h := heldPlot(j); h >= 0 && h < len(v.Plots) && h != best {
-		if room := lmax(v, j, h) - expectedRivals(v, h); room+bannerMargin >= bestRoom {
+		if room := lmax(v, j, h) - expectedRivals(v, j, h); room+bannerMargin >= bestRoom {
 			return h
 		}
 	}
@@ -1096,28 +1085,20 @@ func fieldRoom(stock *int, capacity int, residents []int, daily int) int {
 	return max(daily, (*stock-floor)/len(residents))
 }
 
-// rankOf is our harvest_order ballot: teammates first, then residents who backed
-// our candidates, then strangers, then known opponents.
+// rankOf is our harvest_order ballot: teammates first, then everyone else, each
+// block in id order.
 func rankOf(v View, m *memory) []int {
-	p := v.Plots[v.Self.Plot]
-	var mates, friends, strangers, rivals []int
-	for _, id := range p.Residents {
-		s := backedBy(m, id)
-		switch {
-		case ally(m.journal, id):
+	var mates, others []int
+	for _, id := range v.Plots[v.Self.Plot].Residents {
+		if ally(m.journal, id) {
 			mates = append(mates, id)
-		case s > 0:
-			friends = append(friends, id)
-		case s < 0:
-			rivals = append(rivals, id)
-		default:
-			strangers = append(strangers, id)
+		} else {
+			others = append(others, id)
 		}
 	}
-	for _, s := range [][]int{mates, friends, strangers, rivals} {
-		sort.Ints(s)
-	}
-	out := append(append(append(mates, friends...), strangers...), rivals...)
+	sort.Ints(mates)
+	sort.Ints(others)
+	out := append(mates, others...)
 	if len(out) == 0 {
 		return nil
 	}
@@ -1146,35 +1127,6 @@ func ourTrade(v View, m *memory, plot int) (int, bool) {
 		return -1, false
 	}
 	return id, true
-}
-
-// supportScore is ForTok - AgainstTok, the For part discounted for rival backers.
-func supportScore(r supportRec) float64 {
-	s := -float64(r.AgainstTok)
-	if r.ForN > 0 {
-		s += float64(r.ForTok) * float64(r.ForN) / float64(r.ForN+r.RivalN)
-	}
-	return s
-}
-
-// backedBy sums how one agent treated every candidate of ours. Keys are visited in
-// id order: the scores are fractions and a map walk would make the last bit depend
-// on Go's iteration order.
-func backedBy(m *memory, id int) float64 {
-	p := m.Profiles[id]
-	if p == nil {
-		return 0
-	}
-	ks := make([]int, 0, len(p.Sup))
-	for k := range p.Sup {
-		ks = append(ks, k)
-	}
-	sort.Ints(ks)
-	s := 0.0
-	for _, k := range ks {
-		s += supportScore(p.Sup[k])
-	}
-	return s
 }
 
 func localNeed(v View) (food map[int]int, ate map[int]int) {
@@ -1391,7 +1343,7 @@ func Decide(v View) Action {
 		a.Eat = rationOf(v, memAt(v).journal)
 		a.Think = stamp(v, mintMarker(v.Self.Name)) // MUST: stamp the marker
 	case "close":
-		// MUST: fold Section A's journal and the support table behind rankOf
+		// MUST: fold Section A's journal
 		a.Memory = seatCloseMemory(v)
 	case "month_end":
 		a.Memory = seatMonthEnd(v)
@@ -1402,8 +1354,7 @@ func Decide(v View) Action {
 // memAt is the memory with Section A's journal attached: the seat, the agenda and
 // the whip all read teammate facts through it.
 func memAt(v View) *memory {
-	m := memLoad(v)
-	m.journal = loadJournal(v)
+	m := memLoad(v) // memLoad already attaches the journal
 	return &m
 }
 
@@ -1413,6 +1364,9 @@ func closeJournal(v View) journal {
 	j := loadJournal(v)
 	observe(v, &j)
 	j.Trades = tradesOff(v, banner(v, j))
+	if v.Day == 1 {
+		recordPlacement(v, &j)
+	}
 	return j
 }
 
@@ -1422,21 +1376,15 @@ func recordMonth(m *memory, v View) {
 	m.Score = v.Self.Score
 }
 
-// seatCloseMemory folds the day's journal and the support table behind rankOf and
-// whip. Those two are the only readers of memory, so this is the only recount.
+// seatCloseMemory folds the day into the journal; other keys are kept as saved.
 func seatCloseMemory(v View) json.RawMessage {
 	j := closeJournal(v)
-	m := memLoad(v)
-	m.journal = j
-	supUpdate(&m, v)
-	return memSave(v, &j, &m)
+	return memSave(v, &j, nil)
 }
 
-// seatMonthEnd recounts before the ballot reset (the watermark stops double
-// counting) and records the month.
+// seatMonthEnd records the month.
 func seatMonthEnd(v View) json.RawMessage {
 	m := memLoad(v)
-	supUpdate(&m, v)
 	recordMonth(&m, v)
 	return memSave(v, nil, &m)
 }
