@@ -481,7 +481,14 @@ func heldPlot(j journal) int {
 // arrive, ties to the bigger field. Last month's banner keeps the post unless
 // another plot offers bannerMargin more. Every plot is ranked even when none has
 // room left, so a banner always names the plot the outposts should fund.
+//
+// It is chosen once, at placement, and saved as Held; every later phase of the
+// month reads Held back, so a forecast or Trades count that moves mid-month
+// cannot move the banner off the plot the tribe is standing on.
 func banner(v View, j journal) int {
+	if h := heldPlot(j); v.Phase != "placement" && h >= 0 && h < len(v.Plots) {
+		return h
+	}
 	best, bestRoom := -1, 0
 	for _, p := range v.Plots {
 		r := lmax(v, j, p.ID) - expectedRivals(v, j, p.ID)
