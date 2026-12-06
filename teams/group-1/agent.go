@@ -11,24 +11,11 @@ import (
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
-// SECTION A — identity. Strategy side does not need to change it.
+// SECTION A — identity.
 //
-// 1) 4-digit marker, 2 days of agreement
-//    mintMarker: FNV-1a over the team part of the roster name -> 1000..9999.
-//    stamp: eating writes it into the last four decimals of Think.
-//    readMarker: anyone reads it back from the public think events.
-//    allyDays = 2: an id must show our marker on two different days.
-//
-// 2) Where it lives: v.Memory, the only thing the monthly reset keeps.
-//    {"m":2229,"n":3,"p":{"12":{"d":3,"t":true},"57":{"d":0,"t":false}}}
-//    m = own marker, n = folded up to absoluteDay, p = one row per id,
-//    d = days our marker was seen, t = d >= allyDays. Strangers get rows too.
-//
-// 3) How Decide uses it
-//    eating: a.Think = stamp(v, mintMarker(v.Self.Name))
-//    close:  j := loadJournal(v); observe(v, &j); a.Memory = marshal(j)
-//    any:    ally(loadJournal(v), target)
-//    observe is close-only: decisions are collected before any of them execute.
+// A four-digit marker in the last decimals of Think names a teammate; two days
+// of agreement (allyDays) make an id one. The table lives in v.Memory, the one
+// thing the monthly reset keeps. observe runs at close only.
 // ─────────────────────────────────────────────────────────────────────────────
 
 const (
@@ -89,14 +76,11 @@ type journal struct {
 	Marker int          `json:"m"`
 	Day    int          `json:"n"`
 	Peers  map[int]peer `json:"p"`
-	// Held is last month's banner plot plus one, 0 before the first month. The
-	// plot reset every month wipes every other trace of where we stood, so this
-	// is the only thing that lets a banner survive it.
+	// Held is last month's banner plus one, 0 before the first month: the only
+	// trace of it that survives the plot reset.
 	Held int `json:"h,omitempty"`
 	// Trades is how many plots other than Held held a Trade at the last close.
-	// Roles are wiped with the plots and only filled by the day-3 elections, so
-	// at placement time no plot has an office yet and the only readable estimate
-	// of the relief we can raise is what was true last month.
+	// Roles are wiped at placement, so last month is the only readable estimate.
 	Trades int `json:"t,omitempty"`
 }
 
@@ -151,16 +135,12 @@ func ally(j journal, id int) bool {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// SECTION B — memory. Every member keeps the same table; nothing in it is a
-// spy secret any more, because there is no spy branch left to keep it for.
+// SECTION B — memory. Every member keeps the same table; no spy branch is left
+// to keep it secret for.
 //
-// 1) Top-level keys beside m, n, p:
-//    {"profiles":{"57":{"s":{"8":{"fn":2,"ft":6}}}}, "supLast":12, "months":0, "score":0}
-//    s = how that agent treated each of our candidates. It is the only tally the
-//    seats read: rankOf orders the harvest by it and whip finds the allies by it.
-//
-// 2) Identity is the marker only: a think amount carrying our marker says a
-//    teammate stood on the same plot that day. No roster index, no plot number.
+// Beside m, n, p: {"profiles":{"57":{"s":{"8":{"fn":2,"ft":6}}}},"supLast":12,
+// "months":0,"score":0}. s is how that agent treated each of our candidates, and
+// it is the only tally the seats read.
 // ─────────────────────────────────────────────────────────────────────────────
 
 // supportRec is how one voter treated one of our Trade candidates.
@@ -177,9 +157,7 @@ type profile struct {
 	Sup map[int]supportRec `json:"s,omitempty"` // key = candidate ID
 }
 
-// memory sits at the top level of v.Memory beside m, n, p; names never overlap.
-// It holds only what a seat reads. The vote and placement tallies went out with
-// the spy branch: a recount nobody reads costs memory and buys nothing.
+// memory sits beside m, n, p in v.Memory and holds only what a seat reads.
 type memory struct {
 	Profiles map[int]*profile `json:"profiles"` // key = agent ID
 	SupLast  int              `json:"supLast"`  // watermark of Sup
@@ -213,16 +191,13 @@ func memLoad(v View) memory {
 	return m
 }
 
-// settled: closed in (watermark, today] and actually voted on. Do not test "passed":
-// by close a winner is already "scheduled"; cancelled ballots have no electorate.
+// settled: closed in (watermark, today] and actually voted on; never test "passed".
 func settled(status string, electorate int, closes, watermark, today int) bool {
 	return status != "open" && electorate > 0 && closes > watermark && closes <= today
 }
 
-// supUpdate records each voter's stance on our Trade and Justice candidates and
-// Yes votes for rivals. Both offices are polled because rankOf reads the whole
-// table: on an outpost the Justice ballot is often the only one that shows how
-// the plot's residents treat us.
+// supUpdate records each voter's stance on our Trade and Justice candidates, and
+// Yes votes for rivals on the same office.
 func supUpdate(m *memory, v View) {
 	type slot struct {
 		plot, day int
@@ -288,12 +263,10 @@ func supUpdate(m *memory, v View) {
 	}
 }
 
-// ourOffice reports whether an office is one we contest, and so one whose
-// ballots supUpdate learns from.
+// ourOffice reports whether an office is one we contest.
 func ourOffice(key string) bool { return key == "trade" || key == "justice" }
 
-// memSave merges the journal (if j) and the payload (if m) into the current memory,
-// keeping every other key. Like Section A, nothing is written above the memory limit.
+// memSave merges the journal (if j) and the payload (if m), keeping other keys.
 func memSave(v View, j *journal, m any) json.RawMessage {
 	all := map[string]json.RawMessage{}
 	_ = json.Unmarshal(v.Memory, &all)
@@ -324,19 +297,14 @@ func memSave(v View, j *journal, m any) json.RawMessage {
 }
 
 const (
-	// outpostCrew is how many of the fifty man the outposts instead of the
-	// banner. It is a roster-index split, so every copy must agree on it.
+	// outpostCrew is how many of the fifty man the outposts; a roster-index split,
+	// so every copy agrees on it.
 	outpostCrew = 10
-	// A thin day buys a two-day cushion rather than one; a normal day gathers
-	// the meal only, because the field it comes from belongs to everybody.
+	// A thin day buys a two-day cushion rather than one.
 	reserveLow  = 3 // harvest when we hold less than DailyFood + reserveLow
 	reserveHigh = 4 // and top up to DailyFood + reserveHigh
-	// fieldFloor is the stock a plot must keep per resident before anybody takes
-	// a surplus. Growth is a share of the standing field while meals are a fixed
-	// count per head, so a plot only feeds itself from residents*DailyFood/growth
-	// upwards: two carrots and 40% is five per resident. Below that line every
-	// harvest makes tomorrow's shortfall bigger, and the field hits zero with no
-	// way back — a plot that opened full can be empty in eight days.
+	// fieldFloor is the stock per resident a plot must keep before anybody takes a
+	// surplus. Below it every harvest makes tomorrow's shortfall bigger.
 	fieldFloor = 5
 )
 
@@ -351,79 +319,34 @@ func myIndex(v View) int {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// SECTION P — premise 1: placement. This is the only part implemented so far.
+// SECTION P — premise 1: placement.
 //
-// Four measured facts drive the rules below; none of them was guessed.
+// Four measured facts: growth is 0.4 of the standing stock whatever the head
+// count, so a plot holds its people only while Stock >= 5n; a ballot counts
+// tokens, not heads; capacity is Capacity/10 per resident; and blight, not
+// hunger, is what kills a plot.
 //
-// 1) The field. Growth is 40% of the stock and does not depend on head-count,
-//    while residents eat 2 each, so a plot holds its residents only while
-//    `0.4*Stock >= 2*residents`, i.e. `Stock >= 5*residents`. Stock starts at
-//    0.8*Capacity and never passes Capacity, so break-even is
-//    `residents <= 0.16*Capacity`. Above it the field spirals to zero, and zero
-//    growth is zero forever: the whole plot starves within days. Measured on a
-//    400-capacity plot: 42 residents end the month at full stock, 57 are all
-//    dead by day 30. Measured on a 600-capacity plot: 66 residents sit at full
-//    stock for the whole month. `Capacity/7` is the line this file uses.
-// 2) The vote is not head-count. `tally` counts *tokens*, every resident holds
-//    `VotingTokens` (6) per day, and a vote costs one mind no matter how many
-//    tokens ride on it. The built-in policies spend one token per vote, so six
-//    residents who each spend all six tokens outvote thirty-six who spend one.
-// 3) The world has no slack. Total capacity is `population * CapacityPerAgent`,
-//    i.e. exactly `Capacity/10` per resident. Any plot where we are a majority
-//    therefore needs more than its safe density, and it can only be safe if the
-//    other teams leave it. They do not: g4 walks plots by capacity and g6 by a
-//    golden-ratio hash, and neither looks at occupancy — measured, a plot we
-//    fill with 26 of us is joined by 31 others and every one of the 57 dies.
-// 4) Blight, not hunger, is what actually kills a plot. A blight bills exactly
-//    `len(residents)` carrots, so crowding scales the casualty count linearly,
-//    and the bill is only paid if another plot's Trade gifts carrots in. Of the
-//    8 blights in the two-group replay, 5 killed their whole plot and every one
-//    of those 5 was short by the full resident count. So the residents a plot may
-//    hold are capped by the relief we can raise for it, not only by the field.
-//
-// So premise 1 has two levels, and this placement serves the stronger one that
-// survives contact with the engine:
-//
-//   - keep the tribe alive: never stand where the field cannot feed us, and
-//     never stand where a blight would outrun the relief our outposts can plant;
-//   - hold the plot politically: concentrate on one banner plot, win its seats
-//     with tokens rather than with bodies. Measured with 18 of us and 24 others
-//     on a 400-capacity plot: we hold Justice. Head-count majority on that plot
-//     is what kills it, so it is not the goal.
-//
-// Placement is one pass in a shuffled order and everybody is re-placed every
-// month, so there is nothing to predict: read the plot as it stands, join while
-// it can still feed us, and go where there is room when it cannot. Every rule
-// below is written so that all 50 of us reach the same answer from the same
-// view — anything that read "how many of us are already here" would hand the 50
-// agents 50 different answers as the pass fills the plot. Which of us mans the
-// banner is therefore decided by roster index, not by arrival (see inBanner).
+// So keep the tribe alive where the field can feed it and a blight stays payable,
+// and hold one plot politically with tokens rather than bodies. Placement is one
+// shuffled pass, so every rule below must be readable from the view alone.
+// Measurements: README §1.
 // ─────────────────────────────────────────────────────────────────────────────
 
 // Placement tunables. Every one of them is a measured line, not a guess.
 const (
-	// feedPerResident: the field holds `Capacity/feedPerResident` residents.
-	// See fact 1 above; the old value of 10 was 40% too conservative.
+	// feedPerResident: the field holds Capacity/feedPerResident residents.
 	feedPerResident = 7
 	// clusterShare is the concentration dial: the share of the tribe the banner
-	// plot should hold. 0 spreads the tribe evenly, 1 piles all of it on one
-	// plot. It is only an upper bound — lmax still decides, so raising it past
-	// the plot's ceiling changes nothing.
+	// should hold. An upper bound only — lmax still decides.
 	clusterShare = 0.50
-	// clusterShareBlind is the dial for month 1, when no teammate can be named
-	// yet and so no relief can be organised. Measured: the four month-one
-	// blights all went unrescued and wiped their plot, so month 1 stays spread.
+	// clusterShareBlind is the dial for month 1, when no teammate can be named and
+	// no relief organised, so the tribe stays spread.
 	clusterShareBlind = 0.25
-	// reliefPerTrade is the relief one Trade is expected to plant on another
-	// plot in one day. Measured on the two-group replay: donors planted 53, 49,
-	// 54 and 48, but only when their store was full, so 30 is the honest average
-	// for a Trade that has been harvesting all month. Raising it makes the field
-	// the binding ceiling everywhere; lowering it makes the relief ceiling bite
-	// and pushes the tribe onto the smaller plots.
+	// reliefPerTrade is the relief one Trade is expected to plant on another plot
+	// in one day; a Trade that has harvested all month manages about this much.
 	reliefPerTrade = 30
-	// bannerMargin is how much more room another plot must offer before we give
-	// up last month's banner. Without it the banner flips every month and
-	// nothing about holding a plot over time can be observed.
+	// bannerMargin is how much more room another plot must offer before we give up
+	// last month's banner, so a banner cannot flip every month.
 	bannerMargin = 6
 )
 
@@ -443,10 +366,8 @@ func load(v View, plot int) int {
 	return len(v.Plots[plot].Residents)
 }
 
-// alliesOn counts the teammates already standing on one plot, ourselves
-// excluded. It is zero in month 1: the marker is only written during eating,
-// which happens after placement, so the first month can read a plot but not who
-// stands on it. From month 2 on the count is exact.
+// alliesOn counts the teammates already standing on a plot, ourselves excluded.
+// It is zero in month 1: markers are written during eating, after placement.
 func alliesOn(v View, j journal, plot int) int {
 	if plot < 0 || plot >= len(v.Plots) {
 		return 0
@@ -465,9 +386,7 @@ func othersOn(v View, j journal, plot int) int {
 	return load(v, plot) - alliesOn(v, j, plot)
 }
 
-// blind reports that no teammate can be named yet. That is month 1 and only
-// month 1: markers are written during eating, which runs after placement, so at
-// placement time the first month can read a plot but not who stands on it.
+// blind reports that no teammate can be named yet: month 1 and only month 1.
 func blind(j journal) bool {
 	for _, p := range j.Peers {
 		if p.Team {
@@ -477,12 +396,10 @@ func blind(j journal) bool {
 	return true
 }
 
-// expectedRivals is how many residents of other tribes a plot should end up
-// with. Both rival placements we can see allocate by capacity and neither looks
-// at occupancy — g4 walks plots by capacity, g6 spreads by a golden-ratio hash —
-// so capacity share is the honest estimate, and it is order independent, which
-// matters here: placement runs one agent at a time, so a rule that read the live
-// count would give the 50 of us 50 different answers as the pass fills the plot.
+// expectedRivals is how many residents of other tribes a plot should end up with.
+// Both rival placements we can see allocate by capacity and ignore occupancy, and
+// capacity share is order independent — which matters, because placement runs one
+// agent at a time.
 func expectedRivals(v View, plot int) int {
 	sum := 0
 	for _, p := range v.Plots {
@@ -494,8 +411,8 @@ func expectedRivals(v View, plot int) int {
 	ours := v.Settings.Copies
 	population := sum / v.Settings.CapacityPerAgent
 	if v.Settings.CapacityPerAgent <= 0 || population < ours {
-		// The settings do not let us read the population, so assume every tribe
-		// is our size, which is what every coursework world we have seen is.
+		// The settings do not let us read the population, so assume every tribe is
+		// our size.
 		population = ours * max(1, len(v.Plots))
 	}
 	rivals := population - ours
@@ -506,26 +423,14 @@ func expectedRivals(v View, plot int) int {
 }
 
 // reliefBandwidth is the carrots we expect to plant into a blighted plot in one
-// day. Aid has to cross a plot boundary (transferFood turns a gift into relief
-// only off the plot it was given on), so the plot's own Trade cannot pay for its
-// own blight and only the other plots' Trades count. A blight bills exactly
-// `len(residents)` carrots, so this doubles as a ceiling on the residents a
-// blight here could be rescued for.
-//
-// Every Trade counts, not only ours: measured on the two-group replay, the three
-// rescues that worked were all paid by other tribes' Trades (53+9, 49+9, 54+8)
-// and the five that failed had no donor at all. Our own outposts are worth having
-// because they plant on demand, not because they are the only donor.
-//
-// The count is read from memory, not from the view: the reset wipes every role
-// and the day-3 elections have not run yet when placement happens, so at
-// placement time no plot holds an office and last month's count is the only
-// honest estimate. In month 1 there is none, and the field is the only ceiling.
+// day. Aid has to cross a plot boundary, so a plot's own Trade cannot pay its own
+// blight and only the other plots' Trades count. Every Trade counts, not only
+// ours. The count comes from memory, because the reset wipes every role before
+// placement runs; month 1 has no history, so the field is the only ceiling.
 func reliefBandwidth(j journal) int { return j.Trades * reliefPerTrade }
 
 // tradesOff is what reliefBandwidth will read next month: the plots other than
-// the banner that hold a Trade right now. Call it at close, when the roles of
-// the month are still in place.
+// the banner that hold a Trade now. Call it at close.
 func tradesOff(v View, banner int) int {
 	n := 0
 	for _, p := range v.Plots {
@@ -539,13 +444,9 @@ func tradesOff(v View, banner int) int {
 	return n
 }
 
-// lmax is the most residents a plot may hold: two ceilings, whichever bites
-// first. The field one is the starvation spiral; the relief one is a blight
-// nobody can pay for. The relief ceiling only applies once some Trade exists to
-// count — before that, refusing to stand anywhere would be read off a rule that
-// has not started yet rather than off the plot. A small plot needs less relief,
-// so when the relief ceiling does bind this rule prefers the small plots, which
-// is the right way round.
+// lmax is the most residents a plot may hold: the field ceiling or the relief
+// ceiling, whichever bites first. The relief ceiling only applies once some Trade
+// exists to count.
 func lmax(v View, j journal, plot int) int {
 	food := budget(v, plot)
 	if bw := reliefBandwidth(j); bw > 0 && bw < food {
@@ -572,15 +473,11 @@ func clusterTarget(v View, j journal) float64 {
 	return clusterShare
 }
 
-// inBanner is whether this agent is one of the ones who mans the banner. The
-// main plot is held by a fixed block of the tribe rather than by whoever reaches
-// it first, for two reasons. Placement runs in a shuffled order, so a
-// first-come rule would hand the plot to a different set of agents every month
-// and nothing about holding it over time could be measured. And in month 1 no
-// agent can name its teammates, so a head-count rule would let all 50 of us in
-// and put the whole tribe on one field. The roster index is read from our own
-// name, is the same for every one of us, and needs no recognition: the first
-// outpostCrew indices take the outposts, the next block mans the banner.
+// inBanner is whether this agent mans the banner. The main plot goes to a fixed
+// block of the tribe rather than to whoever arrives first: placement order is
+// shuffled, and in month 1 a head-count rule would put all fifty of us on one
+// field. The first outpostCrew indices take the outposts, the next block the
+// banner.
 func inBanner(v View, quota int) bool {
 	rank := myIndex(v)
 	if rank < 1 {
@@ -598,15 +495,10 @@ func heldPlot(j journal) int {
 	return j.Held - 1
 }
 
-// banner is the plot we mean to hold: the one with the most room for us once the
-// other tribes arrive, ties to the bigger field, which is where a token majority
-// buys the most seats. Last month's banner keeps the post unless another plot
-// offers bannerMargin more, so a banner survives the monthly reset instead of
-// being re-derived from an empty roster every month.
-//
-// Every plot is ranked even when none of them has room left: the answer is then
-// a banner nobody joins, which still names the plot the outposts should fund,
-// rather than no banner at all.
+// banner is the plot we mean to hold: the most room for us once the other tribes
+// arrive, ties to the bigger field. Last month's banner keeps the post unless
+// another plot offers bannerMargin more. Every plot is ranked even when none has
+// room left, so a banner always names the plot the outposts should fund.
 func banner(v View, j journal) int {
 	best, bestRoom := -1, 0
 	for _, p := range v.Plots {
@@ -623,8 +515,7 @@ func banner(v View, j journal) int {
 	return best
 }
 
-// fill is how much of a plot's safe density is already taken. Comparison is by
-// ratio, so a small plot that is empty wins over a big one that is half full.
+// fill is how much of a plot's safe density is already taken; compared by ratio.
 func fill(v View, plot int) float64 {
 	b := budget(v, plot)
 	if b <= 0 {
@@ -633,8 +524,8 @@ func fill(v View, plot int) float64 {
 	return float64(load(v, plot)) / float64(b)
 }
 
-// thinnest is the plot with the least of its safe density taken, ties to the
-// lower id. `loose` also drops plots whose field is already gone.
+// thinnest is the plot with the least of its safe density taken. `loose` also
+// drops plots whose field is already gone.
 func thinnest(v View, skip int, loose bool) int {
 	best := -1
 	for _, p := range v.Plots {
@@ -651,11 +542,9 @@ func thinnest(v View, skip int, loose bool) int {
 	return best
 }
 
-// choosePlot is the single placement decision: the banner while it can still
-// feed us and still want us, then the plot with the most room left, then the
-// banner again, then anything with food in it. Placement is the one seat-blind
-// phase — the reset has wiped every role — so every agent runs this same
-// function and the seat follows from where the tribe ends up.
+// choosePlot is the single placement decision: the banner while it can feed us,
+// then the plot with the most room, then the banner again, then anything with
+// food in it.
 func choosePlot(v View) int {
 	if len(v.Plots) == 0 {
 		return 0
@@ -678,13 +567,11 @@ func choosePlot(v View) int {
 }
 
 // SECTION Q — the other layers of the general idea, in the order of README
-// section 10. Where a member stands and which office it holds are the hinge:
-// every member derives both the same way, so there is no privileged class left
-// and the division of labour is one table that every phase reads.
+// section 10. Where a member stands and which office it holds are the hinge: one
+// table of duties that every phase reads.
 // ─────────────────────────────────────────────────────────────────────────────
 
-// place is where a member stands for the month: the plot it settled on, read
-// together with where the banner is and whether we hold an office here.
+// place is where a member stands for the month.
 type place uint8
 
 const (
@@ -693,8 +580,7 @@ const (
 	placeAway                 // neither: nobody of ours stands here
 )
 
-// office is the set of departments a member holds. Both can be held at once and
-// the engine gates each duty on its own role, so all four combinations exist.
+// office is the set of departments a member holds; all four combinations exist.
 type office uint8
 
 const (
@@ -704,8 +590,7 @@ const (
 	officeBoth
 )
 
-// officeOf reads this plot's Roles for our own id. Nothing is stored, so month
-// rollover needs no hand-over.
+// officeOf reads this plot's Roles for our own id; nothing is stored.
 func officeOf(v View) office {
 	p := v.Plots[v.Self.Plot]
 	trade, justice := p.Roles["trade"] == v.Self.ID, p.Roles["justice"] == v.Self.ID
@@ -720,10 +605,17 @@ func officeOf(v View) office {
 	return officeNone
 }
 
-// placeOf derives where we stand from facts every teammate can read the same
-// way: whether this plot is the banner, whether we hold an office here, whether
-// it is one of the outposts we are contesting, and whether any teammate stands
-// here with us. j is this agent's journal, already loaded.
+// tradeOurs reports that the Trade on one plot is a teammate's or our own: the
+// test that decides whether a second office there is worth fighting for.
+func tradeOurs(v View, m *memory, plot int) bool {
+	if plot < 0 || plot >= len(v.Plots) {
+		return false
+	}
+	h, ok := v.Plots[plot].Roles["trade"]
+	return ok && (h == v.Self.ID || ally(m.journal, h))
+}
+
+// placeOf derives where we stand from facts every teammate reads alike.
 func placeOf(v View, j journal) place {
 	if v.Self.Plot == banner(v, j) {
 		return placeMain
@@ -742,60 +634,59 @@ func placeOf(v View, j journal) place {
 	return placeOutpost
 }
 
-// duty is what one seat is for, and the table below is the whole division of
-// labour: every phase looks its own row up instead of re-deriving the rule inline.
+// duty is what one seat is for; the table below is the whole division of labour.
 type duty struct {
 	// stand: put our own motions on the floor and vote them.
 	stand bool
 	// fund: hand our surplus to the local Trade, the only office that can plant
 	// a rescue or feed a neighbour.
 	fund bool
-	// feed: spend the local Trade's carrots on our own residents. This is the
-	// banner's trade: it may keep its people eating, but it must not send a
-	// carrot over the fence.
+	// feed: spend the local Trade's carrots on our own residents, never across
+	// the fence.
 	feed bool
-	// rescue: spend the local Trade's carrots on another plot's blight. Only an
-	// outpost grows this, because the engine plants relief only across plots.
+	// rescue: spend the local Trade's carrots on another plot's blight.
 	rescue bool
+	// judge: answer the breach receipts the engine has issued on this plot.
+	judge bool
+	// eat: how many meals' worth the seat leaves in hand. Food does not survive
+	// the reset, so a pile carried past the last day is satisfaction deleted.
+	eat int
 }
 
-// dutyOf is the row a phase reads: table[place][office].
-//
-// The banner is the plot we defend, so nothing standing there grows for somebody
-// else: its field is the body reserve that keeps our voters alive, and a banner
-// that remits its own cushion starves the seat it was funding. Every carrot a
-// rescue needs is grown on an outpost, where the field is larger than the
-// headcount it feeds. That split is what this table makes explicit.
-//
-// The table lives in the function rather than at package level because the
-// harness forbids package state shared between individuals, and it is a value
-// literal, so keeping it here costs nothing.
+// dutyOf is the row a phase reads: table[place][office]. The banner grows nothing
+// for somebody else — its field is the body reserve that keeps our voters alive —
+// and every rescue is grown on an outpost. The table lives in the function because
+// the harness forbids package state.
 func dutyOf(v View, j journal) duty {
 	table := [3][4]duty{
 		// banner — politics and the locals' meals, never a cross-plot gift
 		{
-			officeNone:    {stand: true, fund: true},
-			officeTrade:   {stand: true, feed: true},
-			officeJustice: {stand: true, fund: true},
-			officeBoth:    {stand: true, feed: true},
+			officeNone:    {stand: true, fund: true, eat: 1},
+			officeTrade:   {stand: true, feed: true, eat: 1},
+			officeJustice: {stand: true, fund: true, judge: true, eat: 1},
+			officeBoth:    {stand: true, feed: true, judge: true, eat: 1},
 		},
-		// outpost — the only place a rescue is grown and sent from
+		// outpost — where a rescue is grown; its Trade is the one seat that keeps
+		// more than a meal in hand
 		{
-			officeNone:    {stand: true, fund: true},
-			officeTrade:   {stand: true, rescue: true},
-			officeJustice: {stand: true, fund: true},
-			officeBoth:    {stand: true, rescue: true},
+			officeNone:    {stand: true, fund: true, eat: 1},
+			officeTrade:   {stand: true, rescue: true, eat: 2},
+			officeJustice: {stand: true, fund: true, judge: true, eat: 1},
+			officeBoth:    {stand: true, rescue: true, judge: true, eat: 2},
 		},
-		// away — nobody of ours stands for this plot, so there is no local Trade
-		// to fund and no office to defend. Keep the carrots.
-		{},
+		// away — no office to defend and no local Trade to fund; eat the pile.
+		{
+			officeNone:    {eat: 1},
+			officeTrade:   {eat: 1},
+			officeJustice: {eat: 1},
+			officeBoth:    {eat: 1},
+		},
 	}
 	return table[placeOf(v, j)][officeOf(v)]
 }
 
 // outpostTargetsOf ranks the plots worth an office: not the main plot, still
-// holding food, and thinnest first because a thin plot is the cheapest place for
-// a short token stack to carry the ballot. Ties break on plot id for determinism.
+// holding food, thinnest first. Ties break on plot id.
 func outpostTargetsOf(v View, j journal) []int {
 	b := banner(v, j)
 	var out []int
@@ -815,11 +706,9 @@ func outpostTargetsOf(v View, j journal) []int {
 	return out
 }
 
-// agenda lists what we put on the floor. The engine validates every motion, so
-// each branch is guarded by the same facts validateProposal checks: "found"
-// only before a government exists, "elect" only after it does. Only one member
-// writes each motion (the lowest-id teammate standing on the plot), but the
-// proposals merge by key, so co-sponsorship is free if that member is excluded.
+// agenda lists what we put on the floor. Each branch is guarded by the same facts
+// validateProposal checks. Only one member writes each motion, but proposals merge
+// by key, so co-sponsorship is free.
 func agenda(v View, m *memory) []Proposal {
 	p := v.Plots[v.Self.Plot]
 	if !dutyOf(v, m.journal).stand {
@@ -834,7 +723,17 @@ func agenda(v View, m *memory) []Proposal {
 	}
 	var out []Proposal
 	for _, key := range []string{"trade", "justice"} {
-		if holder, ok := p.Roles[key]; ok && ally(m.journal, holder) {
+		// On an outpost only Trade is worth a ballot of its own; Justice is filed
+		// only where it comes free.
+		if key == "justice" && p.ID != banner(v, m.journal) && !tradeOurs(v, m, p.ID) {
+			continue
+		}
+		holder, held := p.Roles[key]
+		mine := held && ally(m.journal, holder)
+		// A seat we hold is not safe: an office changes hands on recency, however
+		// large our majority was, and the engine refuses to elect the sitting
+		// holder, so re-election passes the seat to the next teammate.
+		if mine && !underContest(v, m, p.ID, key) {
 			continue
 		}
 		// Trade goes to the lowest id; Justice to the next one so one exclusion
@@ -843,86 +742,247 @@ func agenda(v View, m *memory) []Proposal {
 		if key == "justice" && len(mates) > 1 {
 			c = mates[1]
 		}
+		if mine {
+			c = -1
+			for _, id := range mates {
+				if id != holder {
+					c = id
+					break
+				}
+			}
+			if c < 0 {
+				continue
+			}
+		}
 		if v.Self.ID != c {
 			continue
 		}
 		out = append(out, Proposal{Kind: "elect", Key: key, Plot: p.ID, Target: c})
 	}
+	// The ration cap rides behind the offices: filed only on the banner, only on a
+	// day the seats need none of our tokens, and only where the plot is not already
+	// under our number.
+	if len(out) == 0 && p.ID == banner(v, m.journal) && v.Self.ID == mates[0] {
+		// A cap a rival got through is ours to correct; a cap already in place is
+		// not refiled.
+		if at, ok := quotaHere(v); !ok || at != rationCap(v) {
+			if !pendingRule(v, p.ID, "quota") {
+				out = append(out, Proposal{Kind: "policy", Key: "quota", Plot: p.ID, Rule: rationRule(v)})
+			}
+		}
+	}
 	return out
 }
 
-// whip spends our voting tokens on the ballots that close today. Tokens decide
-// ballots (tally sums tokens, not heads), so all six go on one motion rather
-// than one each on six: 6 tokens beat 1 token six times over.
+// rationSlack widens the cap above a day's meals. Two carrots is the cushion our
+// own harvest already aims at, so the law costs us almost nothing while still
+// indicting a rival that eats eight a day.
+const rationSlack = 2
+
+// rationCap is the daily harvest limit we stand for on the plot we govern. It is
+// a banner position, not a law we take with us.
+func rationCap(v View) int {
+	return max(0, v.Settings.DailyFood+rationSlack)
+}
+
+// quotaHere is the limit this plot is under, and whether it is under one at all.
+// It reads the plot's own rules rather than rationCap: outside the banner the
+// number is not ours to set, and a hard-coded cap would either starve us under a
+// law we never passed or put us in breach of one we did.
+func quotaHere(v View) (int, bool) {
+	if q, ok := v.Plots[v.Self.Plot].Rules["quota"]; ok && q.Mode == "limited" {
+		return max(0, int(q.Amount)), true
+	}
+	return 0, false
+}
+
+// quotaStance is the number our ballot accepts on this plot: the cap we stand for
+// where we govern, and elsewhere whatever the locals already agreed.
+func quotaStance(v View, atBanner bool) (int, bool) {
+	if atBanner {
+		return rationCap(v), true
+	}
+	return quotaHere(v)
+}
+
+// rationRule is the cap in the form the engine normalises a policy input to.
+func rationRule(v View) Rule {
+	return Rule{Mode: "limited", Amount: float64(rationCap(v))}
+}
+
+// pendingRule reports a motion for the same rule already on its way in; ballots
+// merge only inside one day, so a second filing buys nothing.
+func pendingRule(v View, plot int, key string) bool {
+	for _, q := range v.Pending {
+		if q.Plot == plot && q.Input.Kind == "policy" && q.Input.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+// underContest reports that another tribe has an elect ballot open for the office
+// while none of ours is.
+func underContest(v View, m *memory, plot int, key string) bool {
+	theirs, answered := false, false
+	for _, p := range v.Proposals {
+		if p.Status != "open" || p.Plot != plot || p.Input.Kind != "elect" || p.Input.Key != key {
+			continue
+		}
+		if ally(m.journal, p.Input.Target) || p.Input.Target == v.Self.ID {
+			answered = true
+		} else {
+			theirs = true
+		}
+	}
+	return theirs && !answered
+}
+
+// stacksPerLine is the members a ballot needs behind it. Three six-token stacks
+// out-token anything the presets muster on one ballot, so three is the floor at
+// which a line wins rather than merely shows up.
+const stacksPerLine = 3
+
+// whip spends our voting tokens on the ballots that close today, and the tribe
+// divides them rather than queueing behind one: tokens decide a ballot and one
+// vote costs one mind whatever rides on it, so a whole stack goes on one motion —
+// just not the same motion as the next member, since Trade and Justice close the
+// same day. The split is by roster index, the one number every member reads alike.
 //
-// We contend for our own offices and defend the arithmetic, and we deliberately
-// leave other teams' offices alone. A plot whose Trade we blocked has nobody to
-// plant relief, so the blight takes it, and our members standing on it die with
-// it — a rival Trade is worth more to us than a vacant one.
+// One office is one decision, so our own elect beats a rival elect by out-tallying
+// it; a seat changes hands on recency, so a contested office we hold is answered
+// first. Other teams' offices we leave alone: a plot whose Trade we blocked has
+// nobody to plant relief. Evidence: README §1.2.
 func whip(v View, m *memory) []VoteChoice {
-	// Mind is renewed from the plot's weather every day and the last of it is
-	// thought away after eating, so the day starts with about the weather rate —
-	// 4 on the worst weather. A reserve would silence exactly the bad days, which
-	// are the days a ballot matters. Hold back only what one vote costs.
+	// Mind is renewed from the plot's weather daily and the rest is thought away
+	// after eating, so hold back only what one vote costs.
 	if v.Self.VotingTokens <= 0 || availableOf(v) < v.Settings.VoteCost {
 		return nil
 	}
-	var ours, hostile []string
+	plot := v.Self.Plot
+	main := plot == banner(v, m.journal)
+	offer := map[string]string{}
+	// seat: rival ballots that would take an office we hold, one subject per key,
+	// because the biggest yes among them is the only one that can activate.
+	seat := map[string][]string{}
+	var wipe, hostile []string
+	var law []voteLine
 	for _, p := range v.Proposals {
-		if p.Status != "open" || p.Plot != v.Self.Plot {
+		if p.Status != "open" || p.Plot != plot {
 			continue
 		}
 		switch p.Input.Kind {
 		case "elect":
-			if ally(m.journal, p.Input.Target) {
-				ours = append(ours, p.ID)
+			if ally(m.journal, p.Input.Target) || p.Input.Target == v.Self.ID {
+				// Two ballots on one office are one decision: every member must
+				// back the same one, so lowest id.
+				key := "elect/" + p.Input.Key
+				if kept, ok := offer[key]; !ok || p.ID < kept {
+					offer[key] = p.ID
+				}
+			} else if held, ok := v.Plots[plot].Roles[p.Input.Key]; ok && (held == v.Self.ID || ally(m.journal, held)) {
+				// A seat is not defended by our own ballot: a rival elect that
+				// closes today takes it, so the answer is a "no" on it.
+				seat[p.Input.Key] = append(seat[p.Input.Key], p.ID)
 			}
 		case "revoke":
-			if ally(m.journal, p.Input.Target) {
-				hostile = append(hostile, p.ID)
+			if ally(m.journal, p.Input.Target) || p.Input.Target == v.Self.ID {
+				wipe = append(wipe, p.ID)
 			}
 		case "dissolve":
-			hostile = append(hostile, p.ID)
+			// A dissolution takes the offices and the rules together, the cap
+			// included, so it is defended against like an office.
+			wipe = append(wipe, p.ID)
 		case "policy":
-			if p.Input.Key == "tokenAllocation" {
+			switch p.Input.Key {
+			case "quota":
+				// Only this plot's own number is a yes: looser leaves the
+				// overeaters theirs, tighter is a law we would break ourselves.
+				if at, ok := quotaStance(v, main); ok && p.Input.Rule.Mode == "limited" && int(p.Input.Rule.Amount) == at {
+					law = append(law, voteLine{p.ID, "yes"})
+				} else {
+					law = append(law, voteLine{p.ID, "no"})
+				}
+			case "tokenAllocation":
 				hostile = append(hostile, p.ID)
 			}
 		case "repeal":
-			if p.Input.Key == "threshold" {
+			switch p.Input.Key {
+			case "quota":
+				law = append(law, voteLine{p.ID, "no"})
+			case "threshold":
 				hostile = append(hostile, p.ID)
 			}
 		}
 	}
-	sort.Strings(ours)
-	sort.Strings(hostile)
-	t := v.Self.VotingTokens
-	if len(ours) > 0 {
-		return []VoteChoice{{Proposal: ours[0], Choice: "yes", Tokens: t}}
+	// One office is one ballot, so a rival we answer with a ballot of our own needs
+	// no line of its own. Defence is what is left, and a dissolution outranks it.
+	var own, extra []voteLine
+	sort.Strings(wipe)
+	for _, id := range wipe {
+		own = append(own, voteLine{id, "no"})
 	}
-	if len(hostile) > 0 {
-		return []VoteChoice{{Proposal: hostile[0], Choice: "no", Tokens: t}}
+	for _, key := range []string{"trade", "justice"} {
+		if _, ok := offer["elect/"+key]; ok {
+			continue
+		}
+		if ids := seat[key]; len(ids) > 0 {
+			// Only the strongest can activate and we cannot see the votes, so the
+			// block answers the lowest id.
+			sort.Strings(ids)
+			own = append(own, voteLine{ids[0], "no"})
+		}
 	}
-	return nil
+	for _, key := range []string{"elect/trade", "elect/justice"} {
+		if id, ok := offer[key]; ok {
+			own = append(own, voteLine{id, "yes"})
+		}
+	}
+	// The cap is a line of its own, after the seats: a law we lose costs a day, a
+	// seat we lose costs the plot's Trade.
+	extra = append(extra, law...)
+	// An outpost fights only for what is ours; the banner fights everything.
+	lines := own
+	if main {
+		lines = append(lines, extra...)
+	}
+	if len(lines) == 0 {
+		if !main || len(hostile) == 0 {
+			return nil
+		}
+		sort.Strings(hostile)
+		return []VoteChoice{{Proposal: hostile[0], Choice: "no", Tokens: v.Self.VotingTokens}}
+	}
+	// Three stacks a line and two lines at most. Month 1 reads zero here, so the
+	// banner fights one line and the second seat rides on the plot's spare yes.
+	limit := 1
+	if main {
+		limit = min(2, max(1, (alliesOn(v, m.journal, plot)+1)/stacksPerLine))
+	}
+	if len(lines) > limit {
+		lines = lines[:limit]
+	}
+	pick := 0
+	if len(lines) > 1 {
+		if i := myIndex(v); i >= 0 {
+			pick = i % len(lines)
+		}
+	}
+	return []VoteChoice{{Proposal: lines[pick].id, Choice: lines[pick].choice, Tokens: v.Self.VotingTokens}}
 }
 
-// reliefTarget is the blighted plot this Trade answers: our own banner first,
-// then every other plot that is still short of carrots and has a Trade to receive
-// them, biggest shortfall first, our roster index choosing among the rest so that
-// two blights on the same day are covered by two donors instead of every donor
-// stacking on the same plot. Both the harvest and the transfer phases consult it,
-// so what a Trade stockpiles is exactly what it is then asked for.
-//
-// The banner comes first and takes no turn: a blight there endangers the seat
-// itself, every resident of it is a voter we placed, and its need can exceed one
-// Trade's 60-carrot store — so every outpost Trade offers it the full shortfall
-// and the ones the engine cannot fit are rejected rather than wasted, leaving the
-// carrots with the donor. Everywhere else the rotation still applies.
+// voteLine is one ballot and the side of it a member's stack takes.
+type voteLine struct {
+	id     string
+	choice string
+}
+
+// reliefTarget is the blighted plot this Trade answers: our own banner first, then
+// the biggest shortfall, our roster index choosing among the rest so two blights on
+// one day get two donors. Harvest and transfers both consult it.
 //
 // A blighted plot whose Trade is gone is out of reach, not overlooked: the engine
-// accepts an interplot gift only if the recipient holds Trade, so a plot that
-// lost its representative has no door left to knock on. That is why the exclusion
-// of a Trade is worth a rescue of its own, and why `relief` falls back to feeding
-// our own neighbours when the list comes back empty.
+// accepts an interplot gift only if the recipient holds Trade.
 func reliefTarget(v View, j journal) (to, need int, ok bool) {
 	mine := v.Self.Plot
 	main := banner(v, j)
@@ -961,20 +1021,9 @@ func reliefTarget(v View, j journal) (to, need int, ok bool) {
 
 // relief spends an outpost Trade's carrots on a plot that is short of them. A
 // blight that is not answered removes every resident for the month, so every
-// blighted plot is worth a rescue, not just our banner: the banner was simply
-// where a missing rescue used to hurt most. Only an outpost Trade gets here —
-// `duties[placeMain][officeTrade]` sets feed and not rescue, because the banner
-// is the one plot whose carrots must stay at home: it may feed its own residents,
-// but a carrot it sends over the fence is a carrot it never gets back.
-//
-// The amount is clamped to the shortfall, because a gift is limited to the balance
-// the engine snapshots at the start of the phase: what we hold when we decide is
-// all we can send, so the only thing that saves the plot is that this offer
-// already covers the bill. One meal is kept back and no more: the field pays for
-// tomorrow's meal in the next harvest phase, while a Trade that cannot cover the
-// bill saves nobody. On a day with nothing blighted the same carrots feed the
-// hungriest neighbour instead, which is where the body reserve that keeps a voter
-// in the plot comes from.
+// blighted plot is worth a rescue; a banner's carrots stay at home. The amount is
+// clamped to the shortfall, since a gift is limited to the balance snapshotted at
+// the start of the phase. With nothing blighted the carrots feed a neighbour.
 func relief(v View, j journal) *Offer {
 	p := v.Plots[v.Self.Plot]
 	if p.Roles["trade"] != v.Self.ID {
@@ -993,8 +1042,7 @@ func relief(v View, j journal) *Offer {
 }
 
 // feedLocal gifts the hungriest resident of our own plot, preferring one who
-// missed a meal yesterday: the body reserve only refills by eating, and a resident
-// at zero is excluded from the plot for good.
+// missed a meal yesterday: the body reserve only refills by eating.
 func feedLocal(v View, spare int) *Offer {
 	p := v.Plots[v.Self.Plot]
 	food, ate := localNeed(v)
@@ -1021,15 +1069,9 @@ func feedLocal(v View, spare int) *Offer {
 	return &Offer{To: best, Amount: give}
 }
 
-// fieldBudget is how many carrots our plot's field can give to a rescue today.
-// Growth is a share of the standing stock while meals are a fixed count per head,
-// so a field under `fieldFloor` carrots per resident shrinks every day no matter
-// who harvests it, and the carrots that hold it there are not ours to send. The
-// budget is therefore what is left once tomorrow's growth has put the field back
-// above its floor and every resident standing here has eaten: take exactly it and
-// the plot is where it started, take a carrot more and it never recovers. Those
-// residents are the voters who keep the seat, and they eat from this field, so a
-// rescue that eats into the budget starves the seat it was meant to defend.
+// fieldBudget is how many carrots our plot's field can give to a rescue today:
+// what is left once tomorrow's growth has put the field back above its floor and
+// every resident here has eaten. Take a carrot more and it never recovers.
 func fieldBudget(stock *int, capacity int, residents []int, daily, growthPercent int) int {
 	if stock == nil || len(residents) == 0 {
 		return 0
@@ -1040,15 +1082,9 @@ func fieldBudget(stock *int, capacity int, residents []int, daily, growthPercent
 	return max(0, s+grown-floor-len(residents)*daily)
 }
 
-// fieldRoom is how many carrots each resident of a plot may take today and still
-// leave the field the stock it needs to feed them tomorrow. Growth is a share of
-// the standing field while meals are a fixed count per head, so below
-// `fieldFloor` carrots per resident the field shrinks every day no matter who
-// harvests; above it, the surplus is a free crop. Half the capacity is the other
-// floor: a field that size grows fast enough to absorb a blight and to refill
-// before the month turns, so it is never worth eating into. A plot already under
-// either line has nothing to spare and the limit there is the meal itself —
-// stopping short of that would starve the very residents the floor protects.
+// fieldRoom is how many carrots each resident may take today and still leave the
+// field the stock it needs to feed them tomorrow. Half the capacity is the other
+// floor: a field that size absorbs a blight and refills before the month turns.
 func fieldRoom(stock *int, capacity int, residents []int, daily int) int {
 	if stock == nil || len(residents) == 0 {
 		return 0
@@ -1060,10 +1096,8 @@ func fieldRoom(stock *int, capacity int, residents []int, daily int) int {
 	return max(daily, (*stock-floor)/len(residents))
 }
 
-// rankOf is our harvest_order ballot. Rank aims are ordered by how much we want
-// the field left for them: teammates first (their surplus is our surplus), then
-// residents who backed our candidates, then strangers, then known opponents. An
-// empty ballot abstains and is ordered last, so somebody must always be named.
+// rankOf is our harvest_order ballot: teammates first, then residents who backed
+// our candidates, then strangers, then known opponents.
 func rankOf(v View, m *memory) []int {
 	p := v.Plots[v.Self.Plot]
 	var mates, friends, strangers, rivals []int
@@ -1123,10 +1157,9 @@ func supportScore(r supportRec) float64 {
 	return s
 }
 
-// backedBy sums how one agent treated every candidate of ours it ever voted on.
-// Every key in Sup is one of ours, so a positive total means it has backed us.
-// Keys are visited in id order: the scores are fractions, and a map walk would
-// make the last bit of the sum depend on Go's iteration order.
+// backedBy sums how one agent treated every candidate of ours. Keys are visited in
+// id order: the scores are fractions and a map walk would make the last bit depend
+// on Go's iteration order.
 func backedBy(m *memory, id int) float64 {
 	p := m.Profiles[id]
 	if p == nil {
@@ -1158,10 +1191,8 @@ func localNeed(v View) (food map[int]int, ate map[int]int) {
 	return food, ate
 }
 
-// donation is what a member without the local Trade hands over. The Trade is the
-// only office that can plant relief, so feeding it is how a plot with none of our
-// office-holders still funds a rescue: the surplus normally, and everything but
-// today's meal while the banner is blighted.
+// donation is what a member without the local Trade hands over: the surplus, or
+// everything but today's meal while the banner is blighted.
 func donation(v View, m *memory) int {
 	rep, ours := ourTrade(v, m, v.Self.Plot)
 	if !ours {
@@ -1170,12 +1201,9 @@ func donation(v View, m *memory) int {
 	}
 	daily := v.Settings.DailyFood
 	n := max(0, v.Self.Food-daily-reserveHigh)
-	// A blight on the banner endangers the seat itself, not just a field: strip
-	// down to today's meal so the local Trade has the most to plant. Only an
-	// outpost pays for this — the engine plants relief only across plots, so the
-	// banner's own Trade cannot treat the banner, and a member standing on the
-	// banner who strips would lock its cushion in a store that can never spend it.
-	if v.Self.Plot != banner(v, m.journal) && v.Plots[banner(v, m.journal)].AidNeeded > 0 {
+	// A blight on the banner endangers the seat itself, so strip down to today's
+	// meal — but only from an outpost, whose Trade can actually plant it.
+	if b := banner(v, m.journal); b >= 0 && v.Self.Plot != b && v.Plots[b].AidNeeded > 0 {
 		n = max(0, v.Self.Food-daily)
 	}
 	// only what fits in the Trade's store
@@ -1187,25 +1215,102 @@ func donation(v View, m *memory) int {
 	return n
 }
 
-// Decide is the one path every member runs. There is no spy branch left: the
-// seat is the (place, office) pair derived from where we stand and which office we
-// hold, and duties says what that seat is for. Three phases read the table —
-// proposals (stand), transfers (fund, rescue) and harvest (rescue) — so a Trade on
-// the banner and a Trade on an outpost now do different work.
+// judgements is the Justice docket: one order per breaching resident, the remedy
+// scaling with the size of the breach. The measure is quotaHere, the plot's own
+// limit, not the cap we stand for on the banner, because the engine issues a
+// receipt against the law in force where the breach happened. Nothing reads the
+// journal: the same breach buys the same remedy whoever committed it.
+func judgements(v View) []Order {
+	limit, ok := quotaHere(v)
+	if !ok || len(v.SanctionCases) == 0 {
+		return nil
+	}
+	// Mind is the only cost, charged per order, and eating still has to write the
+	// marker with what is left — one thought's worth is held back for that.
+	budget, cost := availableOf(v)-1, v.Settings.JusticeCost
+	if cost <= 0 || budget < cost {
+		return nil
+	}
+	type docket struct {
+		target, evidence, excess int
+	}
+	// One resident is one case today: a repeat offender's older receipts stay open,
+	// and spreading the docket over more residents reaches more of the plot.
+	worst := map[int]docket{}
+	for _, c := range v.SanctionCases {
+		if d, seen := worst[c.Target]; !seen || c.Amount > d.excess ||
+			(c.Amount == d.excess && c.Evidence < d.evidence) {
+			worst[c.Target] = docket{target: c.Target, evidence: c.Evidence, excess: c.Amount}
+		}
+	}
+	due := make([]docket, 0, len(worst))
+	for _, d := range worst {
+		due = append(due, d)
+	}
+	// Biggest breach first: it is the one doing the damage today, so a day the
+	// mind runs out loses the small cases rather than the large ones.
+	sort.Slice(due, func(i, k int) bool {
+		if due[i].excess != due[k].excess {
+			return due[i].excess > due[k].excess
+		}
+		return due[i].evidence < due[k].evidence
+	})
+	slots := min(len(due), int(budget/cost))
+	out := make([]Order, 0, slots)
+	for _, d := range due[:slots] {
+		o := Order{Kind: "sanction", Plot: v.Self.Plot, Target: d.target, Evidence: d.evidence}
+		if d.excess > limit {
+			// A whole allowance over: last place defers the next day's harvest, the
+			// only lever left once the carrots are eaten.
+			o.Sanction = "lastPlace"
+		} else {
+			// A slip inside one allowance: hand back the excess. The engine caps a
+			// fine at what the resident still holds, so it cannot overdraw.
+			o.Sanction, o.Amount = "fine", d.excess
+		}
+		out = append(out, o)
+	}
+	return out
+}
+
+// eatKeep is the stock a seat leaves in hand after eating. Nothing crosses a month
+// boundary, so a carrot carried on the last day is satisfaction thrown away. Only
+// an outpost Trade's rescue has work to do with a stock.
+func eatKeep(v View, j journal) int {
+	if v.Day >= v.Settings.Days {
+		return 0 // the reset deletes whatever is left tonight
+	}
+	daily := v.Settings.DailyFood
+	d := dutyOf(v, j)
+	keep := daily * d.eat
+	if d.rescue {
+		if _, need, ok := reliefTarget(v, j); ok {
+			keep = max(keep, daily+min(need, v.Settings.RepresentativeCapacity-daily))
+		}
+	}
+	return keep
+}
+
+// rationOf is what one member eats today: the meal, plus everything above the
+// stock its seat keeps. The quota caps what we take from the field, not what we eat.
+func rationOf(v View, j journal) int {
+	return min(v.Self.Food, max(v.Settings.DailyFood, v.Self.Food-eatKeep(v, j)))
+}
+
+// Decide is the one path every member runs: the (place, office) pair derived from
+// where we stand and which office we hold, looked up in dutyOf. Four phases read
+// the table — proposals, transfers, harvest and eating.
 func Decide(v View) Action {
 	if v.Phase == "placement" {
 		j := loadJournal(v)
 		p := choosePlot(v) // seat-blind: the seat follows from where we settle
-		// Record the banner for next month. The plot reset wipes every plot, so
-		// this is what lets the tribe keep one instead of re-deriving it from an
-		// empty roster every month.
+		// Record the banner for next month; the plot reset wipes every other trace of
+		// it.
 		j.Held = banner(v, j) + 1
 		return Action{PlotChoice: &p, Memory: memSave(v, &j, nil)}
 	}
 	// A failed plot excludes every resident at once and leaves the seat standing
-	// nowhere, yet the engine still asks an excluded member to close the day and
-	// the month. Those two phases read no plot, so they run; every other phase
-	// would index Plots[-1] and take the day's decision down with it.
+	// nowhere. close and month_end read no plot, so they still run.
 	if v.Self.Plot < 0 || v.Self.Plot >= len(v.Plots) {
 		switch v.Phase {
 		case "close":
@@ -1233,13 +1338,16 @@ func Decide(v View) Action {
 		a.OrderedVotes = whip(v, memAt(v))
 	case "transfers":
 		m := memAt(v)
-		switch d := dutyOf(v, m.journal); {
+		d := dutyOf(v, m.journal)
+		if d.judge {
+			a.Orders = judgements(v) // answer the receipts, whoever they name
+		}
+		switch {
 		case d.rescue:
 			a.Gift = relief(v, m.journal) // an outpost Trade answers somebody else's blight
 		case d.feed:
-			// The banner's Trade may feed its own residents — that is the body
-			// reserve that keeps its voters in the plot — but a carrot it sends
-			// over the fence is a carrot the banner never gets back.
+			// The banner's Trade may feed its own residents but never sends a carrot
+			// over the fence.
 			if spare := v.Self.Food - v.Settings.DailyFood; spare > 0 {
 				a.Gift = feedLocal(v, spare)
 			}
@@ -1253,40 +1361,34 @@ func Decide(v View) Action {
 			aim = daily + reserveHigh // a thin day buys a two-day cushion
 		}
 		a.Harvest = max(0, aim-v.Self.Food)
-		// The field is everybody's, and its growth is a share of what stays in it,
-		// so a store filled on day 1 is paid for by every resident for the rest of
-		// the month. Take the surplus above the plot's break-even stock, not the
-		// crop; under the line take the meal and nothing more.
+		// The field is everybody's and grows from what stays in it, so take the
+		// surplus above the plot's break-even stock, not the crop.
 		if room := fieldRoom(p.Stock, p.Capacity, p.Residents, daily); a.Harvest > room-v.Self.Harvested {
 			a.Harvest = max(0, room-v.Self.Harvested)
 		}
 		m := memAt(v)
 		if d := dutyOf(v, m.journal); d.rescue {
-			// The rescue we will make is planted in the same day's transfers, which
-			// read the Food we hold here, so the Trade fills up for it now. Storage
-			// is the Trade's ceiling, fieldBudget is what the field can give without
-			// sinking below the stock that grows tomorrow's crop, and a rescue we
-			// cannot complete is not worth stripping either for, so this top-up is
-			// exempt from the floor above: the carrots are somebody else's crop, not
-			// our cushion. Only an outpost Trade grows a rescue at all — the banner
-			// keeps its whole budget, because that is the plot we are defending.
+			// The rescue is planted in the same day's transfers, which read the Food
+			// we hold here. Storage is the Trade's ceiling, fieldBudget is what the
+			// field can give, and this top-up is exempt from the floor above: the
+			// carrots are somebody else's crop.
 			if _, need, ok := reliefTarget(v, m.journal); ok {
 				want := daily + min(need, v.Settings.RepresentativeCapacity-daily)
 				budget := fieldBudget(p.Stock, p.Capacity, p.Residents, daily, v.Settings.DailyGrowthPercent)
 				a.Harvest = max(a.Harvest, min(want-v.Self.Food, budget))
 			}
 		}
-		// A ration_breach is political evidence a Justice can sanction, so the
-		// rescue stops at the agreed quota: losing our own seat saves no plot.
-		if q := p.Rules["quota"]; q.Mode == "limited" {
-			a.Harvest = min(a.Harvest, max(0, int(q.Amount)-v.Self.Harvested))
+		// A ration_breach is evidence our own Justice could sanction, so the rescue
+		// stops at the plot's own quota — the local rule, not the cap we propose on
+		// the banner.
+		if limit, ok := quotaHere(v); ok {
+			a.Harvest = min(a.Harvest, max(0, limit-v.Self.Harvested))
 		}
 	case "eating":
-		// Everything left is thought: mind is renewed from the plot's weather every
-		// day and nothing after eating can spend it, so holding some back buys
-		// nothing. The marker rides on the amount, which is how a teammate on the
-		// same plot recognises us the next day.
-		a.Eat = min(v.Self.Food, v.Settings.DailyFood)
+		// Everything left is thought: mind is renewed daily and nothing after eating
+		// can spend it. The marker rides on the amount, which is how a teammate here
+		// recognises us tomorrow. eatKeep says how much of the pile the seat needs.
+		a.Eat = rationOf(v, memAt(v).journal)
 		a.Think = stamp(v, mintMarker(v.Self.Name)) // MUST: stamp the marker
 	case "close":
 		// MUST: fold Section A's journal and the support table behind rankOf

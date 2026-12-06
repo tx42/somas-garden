@@ -1,6 +1,6 @@
 # Self Organising Friends — group 1
 
-**v1.** Describes only what `agent.go` does today (5th Dec).
+**v2.** Describes only what `agent.go` does today (6th Dec).
 
 ## General idea
 
@@ -42,12 +42,37 @@ election, so crowding is never worth the extra votes.
 Staying under `lmax` means we are usually *not* the majority of the plot — and we do not need to be.
 `tally` sums **tokens** and needs `yes/(yes+no) > 0.5`; everyone is granted 6 a day, and a ballot costs
 one mind however many tokens ride on it. Presets spend one token per ballot, spreading their six across
-up to six ballots; `whip` spends the whole stack on the one ballot that matters. Six of us therefore
-weigh 36 tokens on that ballot — more than thirty-five presets voting on it — and a tie fails.
+up to six ballots; `whip` puts a member's whole stack on one ballot. Six of us therefore weigh 36
+tokens on that ballot — more than thirty-five presets voting on it — and a tie fails.
+
+The unit of ambition is a **line**, not a seat: one ballot with our stacks behind it, and one member
+fills only one. What a plot can win is therefore `members / 3` lines — three six-token stacks is 18
+tokens, more than any preset plot has mustered on a single ballot — and never more than two, because
+only the banner contests both offices on one day. With 25 of us on the banner that is trade and justice
+on the same day, the roster index splitting the tribe into two blocks; on an outpost of four to seven
+it is one ballot, kept together, because 24 tokens halved lose both seats while 24 whole have held
+every seat we have.
+
+One office is also **one decision**. `resolveBallots` groups every ballot on the same plot and subject,
+keeps the passed one with the most yes and marks the rest `superseded`. Our own `elect` therefore beats
+every rival `elect` on that office by out-tallying them, and their whole majority is one stack deep.
+That is the cheap way to keep a seat — not a `no` on each rival ballot, which spends a line per rival
+and starves the ballot that actually decides it. Month 1 is the exception the formula already handles:
+no marker exists yet, so `alliesOn` is 0, the banner fights one line, and the second seat rides on the
+plot's spare yes.
+
+Holding a seat needs a second habit. It changes hands on **recency**: the `elect` that closes today
+carries the office tomorrow, however wide yesterday's majority was. So a seat we hold is re-stood, and
+where we have nobody left to field, the rival `elect` is answered with a `no` on the day it closes.
 
 That is the point of clustering at all: **we do not need to be the majority, we need to be the only
 block that votes as a block.** Measured with 18 of us and 24 others on a 400-capacity plot: we hold
 Justice, while a head-count majority on that same plot would have killed it.
+
+**We claim one plot, not six.** Both offices are a standing requirement on the banner and nowhere else.
+Elsewhere Trade is contested, because it is what plants the rescue the banner lives on; Justice is not
+contested at all. Against five other tribes our outposts are a handful standing among politically
+active residents of their own, and a department an outpost cannot use is not worth the ballot it takes.
 
 ### 1.3 `clusterShare` — how big the cluster is
 
@@ -60,6 +85,11 @@ make it smaller, so **raising `clusterShare` past the plot's ceiling changes not
 spreads the tribe over more plots.** Month 1 reads `clusterShareBlind` instead, because markers are
 written after placement — nobody is recognisable yet — so the tribe stays spread for that one month and
 `blind(j)` is the flag every rule consults.
+
+`clusterShare` decides the banner alone. It buys nothing on the outposts, and this is the one place the
+engine is blunt about it: a ballot's electorate is the plot's **residents** and a member casts **one**
+vote a day, so the banner's 25 stacks cannot be lent to a plot where we stand four. An outpost is won
+by how many of us placement puts there, or not at all.
 
 | knob | value | what it controls |
 | --- | :-: | --- |
@@ -106,16 +136,24 @@ no teammate stand here → `away`; else `outpost`.
 
 `dutyOf` is `table[place][office]`: every phase looks up its own row instead of re-deriving the rule.
 
-| place | office | stand | fund | feed | rescue |
-| --- | --- | :-: | :-: | :-: | :-: |
-| main | none / justice | ✓ | ✓ | — | — |
-| main | trade / both | ✓ | — | ✓ | **never** |
-| outpost | none / justice | ✓ | ✓ | — | — |
-| outpost | trade / both | ✓ | — | — | **✓** |
-| away | any | — | — | — | — |
+| place | office | stand | fund | feed | rescue | judge | eat |
+| --- | --- | :-: | :-: | :-: | :-: | :-: | :-: |
+| main | none | ✓ | ✓ | — | — | — | 1 meal |
+| main | trade | ✓ | — | ✓ | **never** | — | 1 meal |
+| main | justice | ✓ | ✓ | — | — | ✓ | 1 meal |
+| main | both | ✓ | — | ✓ | **never** | ✓ | 1 meal |
+| outpost | none | ✓ | ✓ | — | — | — | 1 meal |
+| outpost | trade | ✓ | — | — | **✓** | — | a rescue |
+| outpost | justice | ✓ | ✓ | — | — | ✓ | 1 meal |
+| outpost | both | ✓ | — | — | **✓** | ✓ | a rescue |
+| away | any | — | — | — | — | — | 1 meal |
 
 `stand` propose and vote · `fund` give the surplus to the local Trade · `feed` spend it on our own
-residents · `rescue` spend it on another plot's blight.
+residents · `rescue` spend it on another plot's blight · `judge` answer the plot's breach receipts
+(§2.4) · `eat` how much stock the seat leaves in hand after eating (§2.3).
+
+Only the banner's two seats are a standing claim (§1.2). `stand` on an outpost buys the Trade, and the
+Justice beside it only where that Trade is already ours — a pair is worth holding, half a pair is not.
 
 **Why the banner's Trade feeds but never rescues:** `transferFood` turns a gift into relief only when
 `from.Plot != to.Plot`, so no plot's own Trade can treat its own blight. The banner's field is the body
@@ -134,41 +172,111 @@ somebody else's crop.
 | `placement` | `choosePlot`, record `Held` | everyone |
 | `harvest_order` | `rankOf`: mates → supporters → strangers → rivals | everyone |
 | `pledges` | `Mind − (ProposalCost + 2·VoteCost)` while no government | everyone |
-| `proposals` | `agenda`: `found`, then `elect` trade and justice | `stand` |
-| `voting` | `whip`: all tokens on one ballot, ours first then hostile | everyone |
-| `transfers` | `rescue`→`relief` / `feed`→`feedLocal` / `fund`→`donation` | by duty |
+| `proposals` | `agenda`: `found`, then `elect` — trade always, justice on the banner — then `quota` | `stand` |
+| `voting` | `whip`: one ballot per member — dissolve → a seat we hold → our seat → the cap | everyone |
+| `transfers` | `judge`→`judgements` (Orders), then `rescue`→`relief` / `feed`→`feedLocal` / `fund`→`donation` | by duty |
 | `harvest` | the meal (`fieldRoom`-capped) + rescue top-up | `rescue` tops up |
-| `eating` | `Eat = min(Food, DailyFood)`, `Think = stamp(marker)` | everyone |
+| `eating` | `Eat = rationOf`, `Think = stamp(marker)` | everyone |
 | `close` / `month_end` | fold journal and support table, record month | everyone |
 
+- **`eating`** is the one phase where a seat's store is worth more eaten than carried. `resetMonth`
+  rebuilds every member with an empty `Food` pile, so a carrot still held at the month end is
+  satisfaction deleted, and the overeating reward is linear — one point per carrot over the meal. The
+  `eat` column of the table is therefore a floor, not a target: every seat eats down to one meal and
+  converts the pile into score, except the outpost Trade, which keeps a rescue's worth because its
+  `relief` is planted out of the carrots it is carrying. On the last day of the month the floor is zero
+  for everyone: the reset deletes the remainder that same night. The quota law caps what we *take from
+  the field*, not what we eat, so eating the pile never puts us over the line we stand for.
 - **`agenda`** gives trade to the lowest-id teammate and justice to the next, so one exclusion cannot
-  take both.
+  take both, and re-stands a seat the plot is contesting — an office changes hands on recency, not on
+  the size of the vote that won it, so a seat left alone is a seat lost. Justice is filed on the banner
+  only, or on an outpost whose Trade is already ours (`tradeOurs`): an outpost's handful has one ballot
+  in it, and Trade is the one that pays. The `quota` motion is filed only by the banner and only on a
+  day the seats need no token of ours: a policy ballot needs half the plot's tokens, and one member
+  casts one ballot per day.
 - **`reliefTarget`** puts the **banner first, with no rotation**: its bill can exceed one Trade's
   60-carrot store, so every outpost offers the full shortfall and the engine rejects what does not fit,
   leaving the carrots with the donor. Other blights rotate by roster index, so two blights are covered
   by two donors. Nothing blighted ⇒ the hungriest neighbour gets it.
-- **`whip`** leaves other teams' offices alone: a blocked Trade cannot plant relief, the blight takes the
-  plot, and our members standing there die with it.
+- **`quota = 2·DailyFood`, on the banner only.** A meal and a cushion — the aim our own harvest
+  already sets, so the law strips no plot's crop and indicts none of us, while a rival that eats four
+  times the meal is indicted every day. It is also wide enough to be honourable: a rival that reads the
+  rule refuses only a cap below its own meal, so a tighter number would be a law in name only. A breach
+  is `harvested > amount`, and we stop exactly on the line.
+- **Outside the banner we keep the local law.** `quotaHere` reads `Rules["quota"]` off the plot we are
+  standing on, and that is the number our harvest clamp and our Justice docket both use; we file no cap
+  there and contest none, and `quotaStance` accepts a ballot only where it restates the number the plot
+  already has. Six groups file six different quotas, so a plot we do not govern keeps whatever its
+  residents agreed — writing our own number into it would either starve us under a law we never passed
+  or put us permanently in breach of one we did.
+- **`whip`** builds the day's lines in one order and each member's whole stack goes to one of them:
+  a `dissolve` or `revoke` on us (no), one rival `elect` per seat we hold (no), the seat we are taking
+  (yes), the cap. A rival on an office we answer with our own ballot gets **no line at all** — the
+  bigger yes supersedes it, and a `no` apiece is a line per rival. A seat is lost to recency, so
+  a rival `elect` has to be outvoted on the day it closes, not answered the day after.
+- **Outpost versus banner.** `stacksPerLine = 3` turns the head-count into a line budget: the banner
+  fights `min(2, members/3)` lines, an outpost one. An outpost also fights only for what is ours — a
+  rival office there is not ours to win or lose, and a law on a plot we do not govern cannot be carried
+  by four heads, so `whip` casts nothing rather than one mind a day on a lost ballot. Other teams'
+  offices we leave alone everywhere: a blocked Trade cannot plant relief, the blight takes the plot, and
+  our members standing there die with it.
+
+### 2.4 The bench — enforcement, and no corruption
+
+`judgements` is the whole of what a Justice *does*. It is deliberately the one department with no dial
+on it.
+
+- **The docket is the engine's, not ours.** Every order has to name a `SanctionCase` from
+  `v.SanctionCases`, i.e. a `ration_breach` receipt the harvest actually issued on this plot. Nothing
+  else can be prosecuted, so enforcement can never be turned into a weapon against a resident who broke
+  no law — and a resident who did break one cannot be spared for being ours.
+- **The remedy is scaled to the breach, and the measure is the plot's own quota.** `excess ≤ quota` is a
+  slip inside one allowance: `fine` of exactly the excess, which the engine caps at what the target still
+  holds, so it cannot overdraw. `excess > quota` is a whole allowance over, and that earns `lastPlace`:
+  a fine only reclaims carrots already eaten, while last place defers the target's *entire* harvest that
+  day (`rankHarvest`), which is the one sanction that reaches a rival that sweeps the field late in the
+  month. No `warning` — a reprimand spends a one-shot receipt and buys nothing.
+- **One resident, one case a day, biggest first.** A repeat offender's older receipts stay open; spending
+  the day's docket on distinct residents reaches more of the plot.
+- **Mind is the price.** Each order costs `JusticeCost` (0.2) of unpledged mind and is charged in
+  `transfers`, after voting and proposals have had theirs. One thought's worth is held back, because
+  `eating` still has to write the marker with what is left — a Justice that enforces itself silent has
+  broken §1.4 to no purpose.
+- **No corruption branch exists, and it is not an oversight.** `judgements` reads no journal and no ally
+  list: a teammate that broke the law takes the same remedy as a stranger. The story we tell the tribe
+  is that the plot is governed by law, and a bench that spares its own makes its own docket worthless as
+  evidence — which is exactly what a rival Justice would need to convict us. The corruption dial in §3
+  is deliberately scoped to `donation`, `relief` and `rankOf`, never to this.
+- **It is cheap when there is nothing to answer.** No receipt on this plot ⇒ no orders, no mind spent,
+  and `SanctionCases` has already dropped anything sanctioned or pending. The replay this replaced had
+  Justice held on all six plots for two months with 20 open receipts and not one order cast; the bench
+  was a seat we won and left empty.
 
 ---
 
 ## 3. Next steps
 
-1. **Justice behaviour.** `officeJustice` earns `stand` + `fund` and nothing else — `v.SanctionCases`,
-   `Orders` and `JusticeCost` are never touched. We win the department and leave it empty. Also settle
-   whether a non-Trade member on the banner should still `fund`: that surplus is locked in a store that
-   can never treat the banner, while `PersonalCapacity` 12 resists blight far better than 60.
-2. **Policy proposals.** `agenda` emits only `found`/`elect`, yet `whip` already treats `tokenAllocation`
-   as hostile and `harvest` already honours a `limited` `quota` — both read, never proposed.
-   `harvestOrder = "ranked"` is cheapest, since `rankOf` already builds it. Watch `quota`: it clamps
-   *after* the rescue top-up, so a bad quota disarms our own rescues.
-3. **Eat a little more.** `Eat` is exactly `DailyFood`, so `Body` never grows (`+= Eat − DailyFood`) and
-   any missed meal drains it. One or two carrots over the line buys a body cushion plus
-   `OvereatingReward`. Gate it on `fieldRoom`: satisfaction eaten out of the plot's floor is paid for by
-   the next harvest.
-4. **Parameterisable corruption.** One dial making `donation`, `relief` and `rankOf` favour supporters —
+1. **The docket has never been run.** `judgements` is validated but unmeasured: the open question is
+   whether `lastPlace` or `fine` pays at all, and whether one order a day is the right rate — the
+   quantity to compare is resident-days over a quota, before and against a rival that sweeps the field.
+2. **Whether an outpost Justice should fund.** Allowing it `fund` gives our surplus to an outpost's
+   Trade; the surplus could instead stay at `PersonalCapacity` 12, which resists blight far better than
+   a 60-carrot store does.
+3. **Policy proposals, the rest of them.** `agenda` files the cap and nothing else, so
+   `harvestOrder = "ranked"` is the obvious next cheap one — `rankOf` already builds that order, and a
+   ranking we wrote ourselves is the second thing a Justice could enforce.
+4. **Eat deeper.** Our own `quota = 2·DailyFood` is also our harvest aim, so eating down to one meal
+   settles at four carrots a day and no more. Widening the aim — a third meal in the field target, or a
+   `rationSlack` of 3 — is what would let the eating rule pay out further; it costs nothing politically
+   only while we are the ones who read the law we wrote.
+5. **Parameterisable corruption.** One dial making `donation`, `relief` and `rankOf` favour supporters —
    `rankOf` already orders by `backedBy`. A parameter rather than a branch, so its collective effect is
    measurable.
-5. **Simple learning.** `supportRec`/`backedBy` already record how every agent treated our candidates,
+6. **Simple learning.** `supportRec`/`backedBy` already record how every agent treated our candidates,
    but only order a ballot. Let them steer placement (which plot rewards us) and relief targeting
    instead of a fixed rotation.
+
+Ambition that is deliberately **not** on this list: taking both offices on every plot. Against five
+tribes the outposts are contested by residents who live to vote, our members there are a handful, and
+the votes that decide an outpost are its own residents' — the banner's stacks cannot be lent to it.
+Trade on an outpost is still worth the ballot; a second office there is not.
