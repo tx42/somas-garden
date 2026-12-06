@@ -82,6 +82,13 @@ type journal struct {
 	// Trades is how many plots other than Held held a Trade at the last close.
 	// Roles are wiped at placement, so last month is the only readable estimate.
 	Trades int `json:"t,omitempty"`
+	// Seen counts, per agent id, how many months it settled on each plot index
+	// (plot ids and capacities repeat every month). Read by expectedRivals.
+	Seen map[int][]int `json:"pc,omitempty"`
+	// Last is where each agent settled in month LastMonth, folded into Seen at
+	// the next month's day-1 close.
+	Last      map[int]int `json:"pl,omitempty"`
+	LastMonth int         `json:"plm,omitempty"`
 }
 
 // loadJournal rebuilds the table; the marker is recomputed, never trusted from disk.
@@ -105,6 +112,7 @@ func loadJournal(v View) journal {
 	}
 	j.Held = old.Held
 	j.Trades = old.Trades
+	j.Seen, j.Last, j.LastMonth = old.Seen, old.Last, old.LastMonth
 	return j
 }
 
@@ -288,11 +296,18 @@ func blind(j journal) bool {
 	return true
 }
 
+// fitPrior is how many months of evidence the capacity share is worth when an
+// agent's own placement history is fitted (Dirichlet smoothing).
+const fitPrior = 2.0
+
 // expectedRivals is how many residents of other tribes a plot should end up with.
-// Both rival placements we can see allocate by capacity and ignore occupancy, and
-// capacity share is order independent — which matters, because placement runs one
-// agent at a time.
-func expectedRivals(v View, plot int) int {
+// Each agent seen before is fitted on its own history: it lands on this plot with
+// probability (times it chose this plot + fitPrior*share) / (months seen +
+// fitPrior), where share is the capacity share. Agents never seen, and every
+// agent in month 1, count at the capacity share alone. Everything read is public
+// and summed in id order, so every member reaches the same number regardless of
+// placement order.
+func expectedRivals(v View, j journal, plot int) int {
 	sum := 0
 	for _, p := range v.Plots {
 		sum += p.Capacity
@@ -300,18 +315,93 @@ func expectedRivals(v View, plot int) int {
 	if sum <= 0 || plot < 0 || plot >= len(v.Plots) {
 		return 0
 	}
+	rivals := rivalCount(v, sum)
+	share := float64(v.Plots[plot].Capacity) / float64(sum)
+	// Last counts only once its month is over, so the forecast (and the banner
+	// built on it) stays the same for every phase of a month.
+	last := j.Last
+	if j.LastMonth >= v.Month {
+		last = nil
+	}
+	ids := make([]int, 0, len(j.Seen)+len(last))
+	for id := range j.Seen {
+		ids = append(ids, id)
+	}
+	for id := range last {
+		if _, ok := j.Seen[id]; !ok {
+			ids = append(ids, id)
+		}
+	}
+	sort.Ints(ids)
+	exp, fitted := 0.0, 0
+	for _, id := range ids {
+		if id == v.Self.ID || ally(j, id) {
+			continue
+		}
+		c, n, hit := j.Seen[id], 0, 0
+		for _, x := range c {
+			n += x
+		}
+		if plot < len(c) {
+			hit = c[plot]
+		}
+		if p, ok := last[id]; ok {
+			n++
+			if p == plot {
+				hit++
+			}
+		}
+		exp += (float64(hit) + fitPrior*share) / (float64(n) + fitPrior)
+		fitted++
+	}
+	if fitted == 0 {
+		return rivals * v.Plots[plot].Capacity / sum
+	}
+	if rest := rivals - fitted; rest > 0 {
+		exp += float64(rest) * share
+	}
+	return int(exp)
+}
+
+// recordPlacement runs once a month, at the day-1 close (everyone has placed,
+// nobody has left yet): it folds the previous month's Last into Seen, then
+// keeps this month's placements in Last until the month is over.
+func recordPlacement(v View, j *journal) {
+	if j.LastMonth >= v.Month {
+		return
+	}
+	if j.Seen == nil {
+		j.Seen = map[int][]int{}
+	}
+	for id, p := range j.Last {
+		c := j.Seen[id]
+		for len(c) <= p {
+			c = append(c, 0)
+		}
+		c[p]++
+		j.Seen[id] = c
+	}
+	j.Last, j.LastMonth = map[int]int{}, v.Month
+	for _, p := range v.Plots {
+		for _, id := range p.Residents {
+			j.Last[id] = p.ID
+		}
+	}
+}
+
+// rivalCount is the number of agents outside our tribe.
+func rivalCount(v View, sum int) int {
 	ours := v.Settings.Copies
-	population := sum / v.Settings.CapacityPerAgent
-	if v.Settings.CapacityPerAgent <= 0 || population < ours {
+	population := 0
+	if v.Settings.CapacityPerAgent > 0 {
+		population = sum / v.Settings.CapacityPerAgent
+	}
+	if population < ours {
 		// The settings do not let us read the population, so assume every tribe is
 		// our size.
 		population = ours * max(1, len(v.Plots))
 	}
-	rivals := population - ours
-	if rivals < 0 {
-		rivals = 0
-	}
-	return rivals * v.Plots[plot].Capacity / sum
+	return max(0, population-ours)
 }
 
 // reliefBandwidth is the carrots we expect to plant into a blighted plot in one
@@ -351,7 +441,7 @@ func lmax(v View, j journal, plot int) int {
 // capped so our own bodies plus the other tribes' still fit under lmax.
 func quota(v View, j journal, plot int) int {
 	target := int(math.Round(clusterTarget(v, j) * float64(v.Settings.Copies)))
-	if room := lmax(v, j, plot) - expectedRivals(v, plot); room < target {
+	if room := lmax(v, j, plot) - expectedRivals(v, j, plot); room < target {
 		target = room
 	}
 	return max(0, min(target, v.Settings.Copies-outpostCrew))
@@ -394,13 +484,13 @@ func heldPlot(j journal) int {
 func banner(v View, j journal) int {
 	best, bestRoom := -1, 0
 	for _, p := range v.Plots {
-		r := lmax(v, j, p.ID) - expectedRivals(v, p.ID)
+		r := lmax(v, j, p.ID) - expectedRivals(v, j, p.ID)
 		if best < 0 || r > bestRoom || (r == bestRoom && p.Capacity > v.Plots[best].Capacity) {
 			best, bestRoom = p.ID, r
 		}
 	}
 	if h := heldPlot(j); h >= 0 && h < len(v.Plots) && h != best {
-		if room := lmax(v, j, h) - expectedRivals(v, h); room+bannerMargin >= bestRoom {
+		if room := lmax(v, j, h) - expectedRivals(v, j, h); room+bannerMargin >= bestRoom {
 			return h
 		}
 	}
@@ -1267,6 +1357,9 @@ func closeJournal(v View) journal {
 	j := loadJournal(v)
 	observe(v, &j)
 	j.Trades = tradesOff(v, banner(v, j))
+	if v.Day == 1 {
+		recordPlacement(v, &j)
+	}
 	return j
 }
 
