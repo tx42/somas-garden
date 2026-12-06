@@ -1,6 +1,6 @@
 # Self Organising Friends — group 1
 
-**v2.** Describes only what `agent.go` does today (6th Dec).
+**v3.** Describes only what `agent.go` does today (6th Dec).
 
 ## General idea
 
@@ -103,12 +103,18 @@ by how many of us placement puts there, or not at all.
 The rest is mechanical. `banner` is the plot with the most room once rivals arrive
 (`lmax − expectedRivals`), ties to the bigger field, and last month's banner keeps the post unless
 another plot offers `bannerMargin` more — that is what lets a banner survive the reset instead of being
-re-derived from an empty roster every month. Who mans it is a **roster index** decision rather than
+re-derived from an empty roster every month. The banner is chosen once, at placement, and saved as
+`Held`; every later phase of the month reads `Held` back, so nothing that changes mid-month (the
+`Trades` count, the forecast) can move it off the plot we stand on. Who mans it is a **roster index** decision rather than
 arrival: the first `outpostCrew` stay off it, the next `quota` man it, everyone else fills the `thinnest`
 plot. Both halves of that matter — placement is shuffled, so a first-come rule would hand the banner to a
 different set of agents every month, and month 1 has no recognition at all, so a head-count rule would
-pile the whole tribe onto one field. `expectedRivals` is capacity share, never live occupancy, which
-keeps it order independent: all 50 of us reach the same answer from the same view.
+pile the whole tribe onto one field. `expectedRivals` never reads live occupancy, which keeps it
+order independent: all 50 of us reach the same answer from the same view. It is fitted per agent from
+memory: at each day-1 close every resident's plot is recorded, and from the next month an agent seen
+before lands on a plot with probability `(times it chose that plot + 2·share) / (months seen + 2)`,
+where `share` is the plot's capacity share. Unseen agents, and everyone in month 1, count at `share`,
+so a tribe that keeps gathering on one plot (or two) makes those plots look full and we settle elsewhere.
 
 A worked example on the standard 6-plot, 300-agent world: a 600-capacity plot has
 `budget ≈ 85` and `expectedRivals ≈ 50`, so its room is ≈ 35 and `clusterShare` is the binding dial at
@@ -170,14 +176,14 @@ somebody else's crop.
 | phase | runs | who |
 | --- | --- | --- |
 | `placement` | `choosePlot`, record `Held` | everyone |
-| `harvest_order` | `rankOf`: mates → supporters → strangers → rivals | everyone |
+| `harvest_order` | `rankOf`: mates first, then everyone else by id | everyone |
 | `pledges` | `Mind − (ProposalCost + 2·VoteCost)` while no government | everyone |
 | `proposals` | `agenda`: `found`, then `elect` — trade always, justice on the banner — then `quota` | `stand` |
 | `voting` | `whip`: one ballot per member — dissolve → a seat we hold → our seat → the cap | everyone |
 | `transfers` | `judge`→`judgements` (Orders), then `rescue`→`relief` / `feed`→`feedLocal` / `fund`→`donation` | by duty |
 | `harvest` | the meal (`fieldRoom`-capped) + rescue top-up | `rescue` tops up |
 | `eating` | `Eat = rationOf`, `Think = stamp(marker)` | everyone |
-| `close` / `month_end` | fold journal and support table, record month | everyone |
+| `close` / `month_end` | fold journal (day 1: record placements), record month | everyone |
 
 - **`eating`** is the one phase where a seat's store is worth more eaten than carried. `resetMonth`
   rebuilds every member with an empty `Food` pile, so a carrot still held at the month end is
@@ -269,12 +275,10 @@ on it.
    settles at four carrots a day and no more. Widening the aim — a third meal in the field target, or a
    `rationSlack` of 3 — is what would let the eating rule pay out further; it costs nothing politically
    only while we are the ones who read the law we wrote.
-5. **Parameterisable corruption.** One dial making `donation`, `relief` and `rankOf` favour supporters —
-   `rankOf` already orders by `backedBy`. A parameter rather than a branch, so its collective effect is
-   measurable.
-6. **Simple learning.** `supportRec`/`backedBy` already record how every agent treated our candidates,
-   but only order a ballot. Let them steer placement (which plot rewards us) and relief targeting
-   instead of a fixed rotation.
+5. **Parameterisable corruption.** One dial making `donation`, `relief` and `rankOf` favour chosen
+   residents. A parameter rather than a branch, so its collective effect is measurable.
+6. **More learning.** Placement history already steers the banner; a transition count (where an agent
+   goes after a given plot) would also catch tribes that alternate between plots.
 
 Ambition that is deliberately **not** on this list: taking both offices on every plot. Against five
 tribes the outposts are contested by residents who live to vote, our members there are a handful, and
