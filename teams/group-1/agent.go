@@ -135,47 +135,17 @@ func ally(j journal, id int) bool {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// SECTION B — memory. Every member keeps the same table; no spy branch is left
-// to keep it secret for.
-//
-// Beside m, n, p: {"profiles":{"57":{"s":{"8":{"fn":2,"ft":6}}}},"supLast":12,
-// "months":0,"score":0}. s is how that agent treated each of our candidates, and
-// it is the only tally the seats read.
+// SECTION B — memory. Beside m, n, p, pc, pl, plm: {"months":0,"score":0}.
+// Nobody tracks how strangers voted: a stranger is a stranger, friend or foe.
 // ─────────────────────────────────────────────────────────────────────────────
 
-// supportRec is how one voter treated one of our Trade candidates.
-type supportRec struct {
-	ForN       int `json:"fn,omitempty"` // Yes on electing the candidate
-	ForTok     int `json:"ft,omitempty"` // tokens on those votes
-	AgainstN   int `json:"an,omitempty"` // No on its election, or Yes on revoking it
-	AgainstTok int `json:"at,omitempty"` // tokens on those votes
-	RivalN     int `json:"rn,omitempty"` // Yes for a rival, same day and office
-}
-
-// profile is one row per agent id: how that agent has treated our candidates.
-type profile struct {
-	Sup map[int]supportRec `json:"s,omitempty"` // key = candidate ID
-}
-
-// memory sits beside m, n, p in v.Memory and holds only what a seat reads.
+// memory sits beside the journal keys in v.Memory.
 type memory struct {
-	Profiles map[int]*profile `json:"profiles"` // key = agent ID
-	SupLast  int              `json:"supLast"`  // watermark of Sup
 	// journal from loadJournal, for ally; not saved here
 	journal `json:"-"`
 	// Kept from public/society-example.go.
 	Months int     `json:"months"` // months completed
 	Score  float64 `json:"score"`  // score at the last month end
-}
-
-// prof returns the profile of id, creating it if needed.
-func (m *memory) prof(id int) *profile {
-	p := m.Profiles[id]
-	if p == nil {
-		p = &profile{}
-		m.Profiles[id] = p
-	}
-	return p
 }
 
 // memLoad reads the saved keys (the journal is tagged "-") and the journal itself.
@@ -184,87 +154,9 @@ func memLoad(v View) memory {
 	if len(v.Memory) > 0 && json.Unmarshal(v.Memory, &m) != nil {
 		m = memory{}
 	}
-	if m.Profiles == nil {
-		m.Profiles = map[int]*profile{}
-	}
 	m.journal = loadJournal(v)
 	return m
 }
-
-// settled: closed in (watermark, today] and actually voted on; never test "passed".
-func settled(status string, electorate int, closes, watermark, today int) bool {
-	return status != "open" && electorate > 0 && closes > watermark && closes <= today
-}
-
-// supUpdate records each voter's stance on our Trade and Justice candidates, and
-// Yes votes for rivals on the same office.
-func supUpdate(m *memory, v View) {
-	type slot struct {
-		plot, day int
-		key       string // office, so Trade and Justice ballots closing the same day never merge
-	}
-	ours := map[slot][]int{} // teammate candidates per plot, day and office
-	for _, q := range v.Proposals {
-		if q == nil || !ourOffice(q.Input.Key) ||
-			!settled(q.Status, len(q.Electorate), q.Closes, m.SupLast, v.AbsoluteDay) {
-			continue
-		}
-		t := q.Input.Target
-		if !ally(m.journal, t) {
-			continue
-		}
-		if q.Input.Kind == "elect" {
-			k := slot{q.Plot, q.Closes, q.Input.Key}
-			ours[k] = append(ours[k], t)
-		}
-		for id, choice := range q.Votes {
-			p := m.prof(id)
-			if p.Sup == nil {
-				p.Sup = map[int]supportRec{}
-			}
-			r := p.Sup[t]
-			tok := q.TokenSpends[id]
-			switch {
-			case q.Input.Kind == "elect" && choice == "yes":
-				r.ForN++
-				r.ForTok += tok
-			case q.Input.Kind == "elect" && choice == "no", q.Input.Kind == "revoke" && choice == "yes":
-				r.AgainstN++
-				r.AgainstTok += tok
-			default:
-				continue
-			}
-			p.Sup[t] = r
-		}
-	}
-	// rivals: a non-teammate for the same office, same plot and day
-	for _, q := range v.Proposals {
-		if q == nil || q.Input.Kind != "elect" || !ourOffice(q.Input.Key) || ally(m.journal, q.Input.Target) ||
-			!settled(q.Status, len(q.Electorate), q.Closes, m.SupLast, v.AbsoluteDay) {
-			continue
-		}
-		for _, t := range ours[slot{q.Plot, q.Closes, q.Input.Key}] {
-			for id, choice := range q.Votes {
-				if choice != "yes" {
-					continue
-				}
-				p := m.prof(id)
-				if p.Sup == nil {
-					p.Sup = map[int]supportRec{}
-				}
-				r := p.Sup[t]
-				r.RivalN++
-				p.Sup[t] = r
-			}
-		}
-	}
-	if v.AbsoluteDay > m.SupLast {
-		m.SupLast = v.AbsoluteDay
-	}
-}
-
-// ourOffice reports whether an office is one we contest.
-func ourOffice(key string) bool { return key == "trade" || key == "justice" }
 
 // memSave merges the journal (if j) and the payload (if m), keeping other keys.
 func memSave(v View, j *journal, m any) json.RawMessage {
@@ -1096,28 +988,20 @@ func fieldRoom(stock *int, capacity int, residents []int, daily int) int {
 	return max(daily, (*stock-floor)/len(residents))
 }
 
-// rankOf is our harvest_order ballot: teammates first, then residents who backed
-// our candidates, then strangers, then known opponents.
+// rankOf is our harvest_order ballot: teammates first, then everyone else, each
+// block in id order.
 func rankOf(v View, m *memory) []int {
-	p := v.Plots[v.Self.Plot]
-	var mates, friends, strangers, rivals []int
-	for _, id := range p.Residents {
-		s := backedBy(m, id)
-		switch {
-		case ally(m.journal, id):
+	var mates, others []int
+	for _, id := range v.Plots[v.Self.Plot].Residents {
+		if ally(m.journal, id) {
 			mates = append(mates, id)
-		case s > 0:
-			friends = append(friends, id)
-		case s < 0:
-			rivals = append(rivals, id)
-		default:
-			strangers = append(strangers, id)
+		} else {
+			others = append(others, id)
 		}
 	}
-	for _, s := range [][]int{mates, friends, strangers, rivals} {
-		sort.Ints(s)
-	}
-	out := append(append(append(mates, friends...), strangers...), rivals...)
+	sort.Ints(mates)
+	sort.Ints(others)
+	out := append(mates, others...)
 	if len(out) == 0 {
 		return nil
 	}
@@ -1146,35 +1030,6 @@ func ourTrade(v View, m *memory, plot int) (int, bool) {
 		return -1, false
 	}
 	return id, true
-}
-
-// supportScore is ForTok - AgainstTok, the For part discounted for rival backers.
-func supportScore(r supportRec) float64 {
-	s := -float64(r.AgainstTok)
-	if r.ForN > 0 {
-		s += float64(r.ForTok) * float64(r.ForN) / float64(r.ForN+r.RivalN)
-	}
-	return s
-}
-
-// backedBy sums how one agent treated every candidate of ours. Keys are visited in
-// id order: the scores are fractions and a map walk would make the last bit depend
-// on Go's iteration order.
-func backedBy(m *memory, id int) float64 {
-	p := m.Profiles[id]
-	if p == nil {
-		return 0
-	}
-	ks := make([]int, 0, len(p.Sup))
-	for k := range p.Sup {
-		ks = append(ks, k)
-	}
-	sort.Ints(ks)
-	s := 0.0
-	for _, k := range ks {
-		s += supportScore(p.Sup[k])
-	}
-	return s
 }
 
 func localNeed(v View) (food map[int]int, ate map[int]int) {
@@ -1391,7 +1246,7 @@ func Decide(v View) Action {
 		a.Eat = rationOf(v, memAt(v).journal)
 		a.Think = stamp(v, mintMarker(v.Self.Name)) // MUST: stamp the marker
 	case "close":
-		// MUST: fold Section A's journal and the support table behind rankOf
+		// MUST: fold Section A's journal
 		a.Memory = seatCloseMemory(v)
 	case "month_end":
 		a.Memory = seatMonthEnd(v)
@@ -1402,8 +1257,7 @@ func Decide(v View) Action {
 // memAt is the memory with Section A's journal attached: the seat, the agenda and
 // the whip all read teammate facts through it.
 func memAt(v View) *memory {
-	m := memLoad(v)
-	m.journal = loadJournal(v)
+	m := memLoad(v) // memLoad already attaches the journal
 	return &m
 }
 
@@ -1422,21 +1276,15 @@ func recordMonth(m *memory, v View) {
 	m.Score = v.Self.Score
 }
 
-// seatCloseMemory folds the day's journal and the support table behind rankOf and
-// whip. Those two are the only readers of memory, so this is the only recount.
+// seatCloseMemory folds the day into the journal; other keys are kept as saved.
 func seatCloseMemory(v View) json.RawMessage {
 	j := closeJournal(v)
-	m := memLoad(v)
-	m.journal = j
-	supUpdate(&m, v)
-	return memSave(v, &j, &m)
+	return memSave(v, &j, nil)
 }
 
-// seatMonthEnd recounts before the ballot reset (the watermark stops double
-// counting) and records the month.
+// seatMonthEnd records the month.
 func seatMonthEnd(v View) json.RawMessage {
 	m := memLoad(v)
-	supUpdate(&m, v)
 	recordMonth(&m, v)
 	return memSave(v, nil, &m)
 }
