@@ -18,7 +18,7 @@ func DefaultSettings() Settings {
 		WeatherRates: []float64{12, 8, 4}, WeatherPersistence: .6, BlightChance: .04, BumperChance: .04,
 		VotingTokens: 6, RuleThreshold: "tokens", RuleFraction: .5,
 		VoteCost: 1, ProposalCost: 1, JusticeCost: .2, GovernmentCost: 10,
-		DecisionMS: 100, MemoryBytes: 1 << 20,
+		DecisionMS: 1000, MemoryBytes: 1 << 20,
 	}
 }
 func (s *Settings) UnmarshalJSON(b []byte) error {

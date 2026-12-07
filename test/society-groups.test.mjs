@@ -149,8 +149,8 @@ test("invalid checkout entries fail with actionable paths", async (t) => {
   await writeFile(join(slot, "team.json"), '{"name":"Test"}');
   await writeFile(join(slot, "agent.go"), "\n");
   await check(/agent.go is empty/);
-  await writeFile(join(slot, "agent.go"), "x".repeat(65537));
-  await check(/64 KiB/);
+  await writeFile(join(slot, "agent.go"), "x".repeat(1048577));
+  await check(/1 MiB/);
   await writeFile(join(slot, "agent.go"), Buffer.from([0xff]));
   await check(/UTF-8/);
   await writeFile(join(slot, "builder.json"), "[]");

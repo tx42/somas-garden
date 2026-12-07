@@ -60,6 +60,24 @@ func (w *World) queuedSanction(evidence int) bool {
 	return false
 }
 
+// breachDetail finds the original receipt so a later order or sanction can say
+// what was actually breached, not just the receipt number.
+func (w *World) breachDetail(evidence int) string {
+	for i := range w.Events {
+		if w.Events[i].ID == evidence {
+			return w.Events[i].Message
+		}
+	}
+	return ""
+}
+
+func (w *World) breachSuffix(evidence int) string {
+	if detail := w.breachDetail(evidence); detail != "" {
+		return ": " + detail
+	}
+	return ""
+}
+
 func (w *World) justicePhase(decisions map[int]Decision) {
 	for _, a := range w.Agents {
 		if !a.Alive {
@@ -84,7 +102,7 @@ func (w *World) justicePhase(decisions map[int]Decision) {
 				continue
 			}
 			w.Pending = append(w.Pending, Pending{ID: fmt.Sprintf("justice/%d/%d", w.AbsoluteDay, in.Evidence), At: w.AbsoluteDay + 1, Actor: a.ID, Plot: a.Plot, Input: in})
-			w.event("justice_order", a.ID, a.Plot, fmt.Sprintf("%s scheduled for breach %d", title(in), in.Evidence), 0)
+			w.event("justice_order", a.ID, a.Plot, fmt.Sprintf("%s scheduled for breach %d%s", title(in), in.Evidence, w.breachSuffix(in.Evidence)), 0)
 		}
 	}
 }
@@ -104,7 +122,7 @@ func (w *World) applySanction(item Pending) error {
 		target.LastPlaceUntil = w.AbsoluteDay
 	}
 	w.politicalState().Sanctioned[in.Evidence] = true
-	w.event("sanction_applied", target.ID, item.Plot, fmt.Sprintf("Justice applied %s for breach %d", in.Sanction, in.Evidence), float64(amount))
+	w.event("sanction_applied", target.ID, item.Plot, fmt.Sprintf("Justice applied %s for breach %d%s", in.Sanction, in.Evidence, w.breachSuffix(in.Evidence)), float64(amount))
 	return nil
 }
 

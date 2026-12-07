@@ -36,8 +36,8 @@ func validateSocietySource(source string) error {
 }
 
 func validateSocietyFile(filename, source string, entry bool) error {
-	if len(source) == 0 || len(source) > 65536 {
-		return errors.New("choose a Go strategy between 1 byte and 64 KB")
+	if len(source) == 0 || len(source) > 1048576 {
+		return errors.New("choose a Go strategy between 1 byte and 1 MiB")
 	}
 	for _, line := range strings.Split(source, "\n") {
 		if strings.Contains(line, "//go:") && strings.TrimSpace(line) != "//go:build agent" {
@@ -226,8 +226,8 @@ func (rec strategyRecord) validate() error {
 		}
 		previous = name
 		size += len(source)
-		if size > 65536 {
-			return errors.New("strategy Go sources exceed 64 KiB combined")
+		if size > 1048576 {
+			return errors.New("strategy Go sources exceed 1 MiB combined")
 		}
 		if err := validateSocietyFile(name, source, false); err != nil {
 			return fmt.Errorf("%s: %w", name, err)
@@ -327,7 +327,7 @@ func compileStrategy(rec strategyRecord) error {
 		if err := os.WriteFile(metadata+".tmp", b, 0600); err != nil {
 			return err
 		}
-		if err := os.Rename(metadata+".tmp", metadata); err != nil {
+		if err := replaceFile(metadata+".tmp", metadata); err != nil {
 			return err
 		}
 	}

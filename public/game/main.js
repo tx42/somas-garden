@@ -7,6 +7,7 @@ import {
   indexSnapshot,
   phaseStory,
   notableEvents,
+  TRANSFER_FETCH_KINDS,
   PHASES,
   phaseIndex,
   esc,
@@ -78,6 +79,10 @@ const app = {
   notables: new Map(),
   dayFrames: null,
   dayIndex: new Map(),
+  transferEvents: null,
+  transferIds: new Set(),
+  transferMonth: null,
+  transferCur: -1,
   meteorShown: "",
   assemblyMode: "laws",
   openLaw: null,
@@ -168,6 +173,7 @@ pb.addEventListener("frame", (e) => {
   buildDayIndex();
   renderAll();
   loadDayFrames();
+  loadTransfers();
   if (pb.isFinished() && pb.atEdge && pb.playing) pb.pause();
 });
 pb.addEventListener("status", () => updateTransport());
@@ -211,6 +217,40 @@ async function loadDayFrames() {
     const frames = await pb.dayFrames(pb.cur);
     if (token !== dayToken) return;
     app.dayFrames = frames;
+    UI.renderInspector(app);
+  } catch {}
+}
+
+let transferToken = 0;
+async function loadTransfers() {
+  const s = app.ix?.s;
+  if (!s || !pb.id) return;
+  const needed = app.tab === "transfers" || app.sel.agent !== null;
+  if (!needed) return;
+  if (app.transferMonth === s.month && app.transferEvents) {
+    if (pb.cur === app.transferCur) return;
+    if (pb.cur === app.transferCur + 1) {
+      const fresh = (s.events || []).filter(
+        (e) => TRANSFER_FETCH_KINDS.includes(e.kind) && !app.transferIds.has(e.id),
+      );
+      if (fresh.length) {
+        app.transferEvents.push(...fresh);
+        for (const e of fresh) app.transferIds.add(e.id);
+        UI.renderInspector(app);
+      }
+      app.transferCur = pb.cur;
+      return;
+    }
+  }
+  const token = ++transferToken;
+  const month = s.month;
+  try {
+    const events = await pb.monthEvents(month, TRANSFER_FETCH_KINDS);
+    if (token !== transferToken) return;
+    app.transferEvents = events;
+    app.transferIds = new Set(events.map((e) => e.id));
+    app.transferMonth = month;
+    app.transferCur = pb.cur;
     UI.renderInspector(app);
   } catch {}
 }
@@ -276,6 +316,7 @@ app.actions = {
     app.tab = tab;
     UI.renderInspector(app);
     if (tab === "activity") loadDayFrames();
+    if (tab === "transfers") loadTransfers();
   },
   selectPlot(id) {
     if (app.view !== "world") app.actions.setView("world");
@@ -302,6 +343,7 @@ app.actions = {
     UI.renderInspector(app);
     updateInsets();
     loadDayFrames();
+    loadTransfers();
   },
   backToPlot() {
     app.sel.agent = null;
@@ -414,6 +456,10 @@ app.actions = {
 
 async function openRunData(id, response) {
   app.notables = new Map();
+  app.transferEvents = null;
+  app.transferIds = new Set();
+  app.transferMonth = null;
+  app.transferCur = -1;
   app.sel = { plot: null, agent: null };
   app.tab = "overview";
   app.meteorShown = "";

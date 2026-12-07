@@ -317,6 +317,19 @@ export class Playback extends EventTarget {
     return out;
   }
 
+  /** Recorded events of one kind set for the displayed month up to the cursor. */
+  async monthEvents(month, kinds = []) {
+    const first = this.frames.findIndex((f) => f && f.month === month);
+    if (first < 0) return [];
+    const params = new URLSearchParams({
+      afterFrame: String(first - 1),
+      untilFrame: String(this.cur),
+    });
+    if (kinds.length) params.set("kinds", kinds.join(","));
+    const data = await this.api(`/runs/${this.id}/events?${params}`);
+    return (data.events || []).filter((e) => e.month === month);
+  }
+
   async refreshHistory() {
     const history = await this.api(`/runs/${this.id}/history`);
     this.frames = history.frames || this.frames;

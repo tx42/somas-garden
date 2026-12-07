@@ -41,12 +41,6 @@ func (w *World) View(id int) Observation {
 	return detachView(w.rawView(id))
 }
 
-func detachView(v Observation) Observation {
-	b, _ := json.Marshal(v)
-	var detached Observation
-	_ = json.Unmarshal(b, &detached)
-	return detached
-}
 
 func (w *World) decisions(phase string) map[int]Decision {
 	out := map[int]Decision{}
@@ -217,6 +211,11 @@ func builtinDecision(v Observation, t Team) Decision {
 	}
 	return defaultDecision(v, t.Policy)
 }
+
+// BuiltinDecision applies the configured built-in strategy for a team.
+// Experiment adapters use it when overriding only one phase of a simulation.
+func BuiltinDecision(v Observation, t Team) Decision { return builtinDecision(v, t) }
+
 func initialPlot(v Observation) int {
 	total := 0
 	for _, p := range v.Plots {

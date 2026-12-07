@@ -29,9 +29,21 @@ import {
   scoreHelp,
   agentDay,
   eventText,
+  transferLedger,
 } from "/game/model.js";
 import { $, icon, setHTML, avatar, meter, chip } from "/game/dom.js";
 import { statuteBook } from "/game/statute-book.js";
+import {
+  absoluteDay,
+  accuracySummary,
+  actualReturn,
+  decodeMemory,
+  phaseName,
+  retrievalOptions,
+  retrieve,
+  simState,
+  zStats,
+} from "/game/memory.js";
 
 const PHASE_ICONS = [
   "sun",
@@ -280,6 +292,33 @@ function wireInspector(app, el) {
   el.querySelectorAll("[data-motion]").forEach(
     (b) => (b.onclick = () => app.actions.openMotion(b.dataset.motion)),
   );
+  el.querySelectorAll("[data-mem-entry]").forEach(
+    (row) =>
+      (row.onclick = () => {
+        app.memoryPick = {
+          key: `${app.pb.id}:${app.sel.agent}`,
+          index: Number(row.dataset.memEntry),
+        };
+        app.actions.refresh();
+      }),
+  );
+  el.querySelectorAll("[data-mem-phase]").forEach(
+    (b) =>
+      (b.onclick = () => {
+        app.memoryPick = {
+          key: `${app.pb.id}:${app.sel.agent}`,
+          phase: Number(b.dataset.memPhase),
+        };
+        app.actions.refresh();
+      }),
+  );
+  el.querySelectorAll("[data-mem-refresh]").forEach(
+    (b) =>
+      (b.onclick = () => {
+        app.memoryCache?.delete(`${app.pb.id}:${app.sel.agent}`);
+        app.actions.refresh();
+      }),
+  );
   el.querySelectorAll("[data-sort]").forEach(
     (b) =>
       (b.onclick = () => {
@@ -349,6 +388,7 @@ function tabsFor(app, p, sum) {
     ["residents", "Residents", sum.population],
     ["assembly", "Assembly", motions.length],
     ["activity", "Today", ""],
+    ["transfers", "Transfers", ""],
   ];
   return list
     .map(
@@ -389,6 +429,7 @@ function renderPlot(app, el, p) {
   if (app.tab === "residents") body = residentsView(app, ix.residents.get(p.id) || []);
   if (app.tab === "assembly") body = assemblyView(app, p);
   if (app.tab === "activity") body = activityView(app, p.id);
+  if (app.tab === "transfers") body = transfersView(app, p);
   inspectorShell(app, el, head, tabsFor(app, p, sum), body);
 }
 
@@ -411,7 +452,7 @@ function localStory(app, plotId) {
     }
     case "harvest_order":
       return p?.harvestOrder?.length
-        ? `${plural(p.harvestOrder.length, "resident")} in today's harvest queue.`
+        ? `${plural(p.harvestOrder.length, "resident")} in today's harvest queue. First up ${agentName(ix, p.harvestOrder[0])}.`
         : "The field has no harvest queue.";
     case "harvest": {
       const n = count("harvest");
@@ -499,6 +540,12 @@ function plotOverview(app, p, sum) {
   const motions = (s.proposals || []).filter(
     (q) => q.plot === p.id && (q.created === s.absoluteDay || q.closes === s.absoluteDay),
   );
+  const queue = (p.harvestOrder || [])
+    .map(
+      (id, i) =>
+        `<li><span class="q-rank">${i + 1}</span><button class="link" data-agent="${id}">${esc(agentName(ix, id))}</button></li>`,
+    )
+    .join("");
   const vitals = `<div class="vit-grid">
       <div class="vit food"><span class="vit-label">${icon("carrot")}Field</span><span class="vit-value">${fmt(p.stock)}<small>/ ${fmt(p.capacity)}</small></span>${meter(sum.fieldShare)}</div>
       <div class="vit"><span class="vit-label">${icon("gift")}Trade store</span><span class="vit-value">${p.roles?.trade != null ? fmt(ix.agents.get(p.roles.trade)?.food) : "Vacant"}<small>${p.roles?.trade != null ? esc(agentName(ix, p.roles.trade)) : ""}</small></span></div>
@@ -546,7 +593,7 @@ function plotOverview(app, p, sum) {
             `<p class="note">${esc(foundingRequirement(s, sum.population))}</p>`,
           )
     }
-    ${p.harvestOrder?.length ? section(app, "harvestQueue", "Harvest order", `<details><summary>${plural(p.harvestOrder.length, "resident")} · first up ${esc(agentName(ix, p.harvestOrder[0]))}</summary><ol>${p.harvestOrder.map((id) => `<li><button class="link" data-agent="${id}">${esc(agentName(ix, id))}</button></li>`).join("")}</ol></details>`) : ""}
+    ${queue ? section(app, "harvestQueue", "Harvest order", `<ol class="queue-list">${queue}</ol>`) : ""}
     ${motions.length ? section(app, "motions", "Motions today", motions.map((q) => motionCard(app, q)).join(""), `<button class="link" data-tab="assembly">Open</button>`) : ""}
     </div>`;
 }
@@ -583,6 +630,28 @@ function assemblyView(app, p) {
 }
 
 const PHASE_NAME = Object.fromEntries(PHASES.map((p) => [p.id, p.name]));
+const PHASE_CODE = {
+  harvest_order: 1,
+  harvest: 2,
+  proposals: 3,
+  voting: 4,
+  transfers: 5,
+  eating: 6,
+};
+
+// Events that read better one per line: transfers and sanctions name a
+// counterparty, while queues and breaches need the residents involved.
+const EVENT_LINES = new Set([
+  "gift",
+  "donation",
+  "resident_donation",
+  "received",
+  "justice_order",
+  "sanction_applied",
+  "order_rejected",
+  "harvest_order",
+  "ration_breach",
+]);
 
 function activityView(app, plotId) {
   const frames = app.dayFrames || [];
@@ -614,6 +683,17 @@ function activityView(app, plotId) {
         );
         continue;
       }
+      if (EVENT_LINES.has(kind)) {
+        for (const e of list) {
+          // A same-plot donation already reads as the sender's outgoing line.
+          if (e.kind === "received" && ix.agents.get(e.target)?.plot === plotId) continue;
+          const bad = e.kind === "order_rejected" || e.kind === "ration_breach";
+          lines.push(
+            `<li><span class="ph">${esc(PHASE_NAME[f.phase] || f.phase)}</span><span class="${bad ? "fail" : ""}">${esc(eventText(e, ix))}</span></li>`,
+          );
+        }
+        continue;
+      }
       const amount = list.reduce((t, e) => t + (e.amount || 0), 0);
       // One resident can appear several times, e.g. when it donates to several neighbours.
       const names = [
@@ -628,11 +708,6 @@ function activityView(app, plotId) {
           eat: `${plural(list.length, "resident")} ate ${plural(amount, "carrot")}`,
           think: `${plural(list.length, "resident")} thought with ${fmt(amount)} mind`,
           excluded: `${who} excluded`,
-          received: `${who} received ${plural(amount, "carrot")}`,
-          donation: `${plural(amount, "carrot")} donated to Trade`,
-          resident_donation: `${who} gave ${plural(amount, "carrot")} to neighbours`,
-          gift: `${plural(amount, "carrot")} gifted by Trade`,
-          harvest_order: list[0].message,
           blight: list[0].message,
           bumper: list[0].message,
           plot_failed: list[0].message,
@@ -646,9 +721,6 @@ function activityView(app, plotId) {
             .slice(0, 3)
             .join("; "),
           growth: `${fmt(amount)} carrots grew`,
-          ration_breach: `${who} broke the quota`,
-          justice_order: list.map((e) => e.message).join(". "),
-          sanction_applied: list.map((e) => e.message).join(". "),
           activated: list
             .map((e) => e.message)
             .slice(0, 3)
@@ -669,6 +741,72 @@ function activityView(app, plotId) {
   return rows.length
     ? `<ul class="timeline-list">${rows.join("")}</ul>`
     : `<p class="note">Nothing yet</p>`;
+}
+
+function transferKind(row) {
+  if (row.kind === "resident_donation") return "resident gift";
+  if (row.kind === "donation") return "to Trade";
+  return row.fromPlot === row.toPlot ? "Trade gift" : "between plots";
+}
+
+function transfersView(app, p) {
+  const ix = app.ix;
+  if (!app.transferEvents) return `<p class="note">Loading donation records…</p>`;
+  const ledger = transferLedger(app.transferEvents, ix);
+  const stat = ledger.plots.get(p.id) || {
+    peer: 0,
+    toTrade: 0,
+    giftsSent: 0,
+    giftsReceived: 0,
+    out: 0,
+    in: 0,
+  };
+  const net = stat.in - stat.out;
+  const all = [...ledger.plots.values()];
+  const flows = [...ledger.flows.values()].sort((a, b) => b.amount - a.amount);
+  const rows = ledger.rows.filter((r) => r.fromPlot === p.id || r.toPlot === p.id);
+  const shown = rows.slice(-80).reverse();
+  const summary = `<dl class="kv">
+    <div><dt>Resident to resident</dt><dd>${plural(stat.peer, "carrot")}</dd></div>
+    <div><dt>Residents to Trade</dt><dd>${plural(stat.toTrade, "carrot")}</dd></div>
+    <div><dt>Trade gifts sent</dt><dd>${plural(stat.giftsSent, "carrot")}</dd></div>
+    <div><dt>Trade gifts received</dt><dd>${plural(stat.giftsReceived, "carrot")}</dd></div>
+    <div><dt>Sent to other plots</dt><dd>${plural(stat.out, "carrot")}</dd></div>
+    <div><dt>Received from other plots</dt><dd>${plural(stat.in, "carrot")}</dd></div>
+    <div><dt>Net between plots</dt><dd>${net > 0 ? "+" : ""}${fmt(net)} carrots</dd></div>
+  </dl>`;
+  const allPlots = all.length
+    ? `<div class="rtable-wrap"><table class="table"><thead><tr><th>Plot</th><th>Resident gifts</th><th>To Trade</th><th>Gifts sent</th><th>Sent out</th><th>Received in</th><th>Net</th></tr></thead><tbody>${all
+        .map((st) => {
+          const n = st.in - st.out;
+          return `<tr><td>${esc(plotName(ix, st.id))}</td><td>${fmt(st.peer)}</td><td>${fmt(st.toTrade)}</td><td>${fmt(st.giftsSent)}</td><td>${fmt(st.out)}</td><td>${fmt(st.in)}</td><td>${n > 0 ? "+" : ""}${fmt(n)}</td></tr>`;
+        })
+        .join("")}</tbody></table></div>`
+    : `<p class="note">No plots</p>`;
+  const between = flows.length
+    ? `<div class="rtable-wrap"><table class="table"><thead><tr><th>From</th><th>To</th><th>Carrots</th><th>Gifts</th></tr></thead><tbody>${flows
+        .map(
+          (f) =>
+            `<tr><td>${esc(plotName(ix, f.from))}</td><td>${esc(plotName(ix, f.to))}</td><td>${fmt(f.amount)}</td><td>${fmt(f.count)}</td></tr>`,
+        )
+        .join("")}</tbody></table></div>`
+    : `<p class="note">No gifts between plots this month.</p>`;
+  const records = shown.length
+    ? `<ul class="timeline-list">${shown
+        .map(
+          (r) =>
+            `<li><span class="ph">Day ${r.day}</span><span><b>${esc(agentName(ix, r.from))}</b> → <b>${esc(agentName(ix, r.to))}</b> · ${plural(r.amount, "carrot")} <small>${transferKind(r)}</small></span></li>`,
+        )
+        .join(
+          "",
+        )}</ul>${rows.length > shown.length ? `<p class="note">Showing the latest ${shown.length} of ${fmt(rows.length)} records.</p>` : ""}`
+    : `<p class="note">No donations or gifts involving this plot this month.</p>`;
+  return [
+    section(app, "transferSummary", "This plot", summary),
+    section(app, "transferPlots", "All plots", allPlots),
+    section(app, "transferBetween", "Between plots", between),
+    section(app, "transferRecords", "Records", records),
+  ].join("");
 }
 
 function residentsView(app, residents) {
@@ -741,6 +879,9 @@ function renderAgent(app, el) {
   const votes = (s.proposals || []).filter(
     (q) => q.closes === s.absoluteDay && q.votes?.[a.id],
   );
+  const transferStats = app.transferEvents
+    ? transferLedger(app.transferEvents, ix).agents.get(a.id)
+    : null;
   const body = `
     <div class="stat-rows">
       <div class="stat-row"><span class="lbl">${icon("body")}Body</span>${meter(a.body / (set.bodyCapacity || 2), "body")}<span class="val">${fmt(a.body, 1)} <small>/ ${fmt(set.bodyCapacity)}</small></span></div>
@@ -757,6 +898,270 @@ function renderAgent(app, el) {
       <div><dt>Thought</dt><dd>${fmt(a.thought, 1)}</dd></div><div><dt>Politics</dt><dd>${fmt(a.politicalMind, 1)}</dd></div>
       <div><dt>Active days</dt><dd>${fmt(a.activeDays)}</dd></div><div><dt>Exclusions</dt><dd>${fmt(a.exclusions ?? a.deaths)}</dd></div>
     </dl></div></div>
+    ${memorySection(app, a)}
+    ${agentDonations(app, ix, transferStats)}
     ${a.error ? `<div class="section"><p class="note fail">${esc(a.error)}</p></div>` : ""}`;
   inspectorShell(app, el, head, "", body);
+}
+
+function memorySection(app, a) {
+  const team = app.ix.s.teams[a.team];
+  if (!team?.strategyId && !team?.coursework) return "";
+  const key = `${app.pb.id}:${a.id}`;
+  const cache = (app.memoryCache ||= new Map());
+  let state = cache.get(key);
+  if (!state) {
+    state = { loading: true };
+    cache.set(key, state);
+    app
+      .api(`/runs/${app.pb.id}/agents/${a.id}`)
+      .then((view) =>
+        cache.set(key, { memory: view.memory, decoded: decodeMemory(view.memory) }),
+      )
+      .catch((error) => cache.set(key, { error }))
+      .finally(() => {
+        if (app.sel.agent === a.id) app.actions.refresh();
+      });
+  }
+  if (state.loading)
+    return section(
+      app,
+      "agentMemory",
+      "Memory",
+      '<p class="note">Reading the agent’s private memory bank…</p>',
+    );
+  if (state.error)
+    return section(
+      app,
+      "agentMemory",
+      "Memory",
+      `<p class="note fail">${esc(state.error.message || "Private memory is unavailable for this run.")}</p><p class="note">Live runs and recent checkpoints expose private memory; archived replays do not.</p><button class="btn" data-mem-refresh>Try again</button>`,
+    );
+  const decoded = state.decoded || (state.decoded = decodeMemory(state.memory));
+  if (!decoded) {
+    const empty =
+      !state.memory ||
+      (typeof state.memory === "object" && !Object.keys(state.memory).length);
+    if (empty)
+      return section(
+        app,
+        "agentMemory",
+        "Memory",
+        '<p class="note">This agent does not keep a private memory bank.</p>',
+      );
+    const raw = JSON.stringify(state.memory, null, 2);
+    return section(
+      app,
+      "agentMemory",
+      "Memory",
+      `<p class="note">This agent keeps a memory in a different format.</p><details class="mem-raw-wrap"><summary>Raw memory JSON</summary><pre class="mem-raw">${esc(raw.slice(0, 12000))}</pre></details>`,
+      `<button class="link" data-mem-refresh>Refresh</button>`,
+    );
+  }
+  const shownDay = app.ix.s.absoluteDay;
+  const visibleOf = (entry) => entry.mo < 1 || absoluteDay(entry) <= shownDay;
+  const visible = decoded.entries.filter(visibleOf);
+  const queued = (decoded.pending || []).filter(visibleOf);
+  const hidden =
+    decoded.entries.length -
+    visible.length +
+    (decoded.pending?.length || 0) -
+    queued.length;
+  const clusters = visible.filter((entry) => entry.isCluster);
+  const regular = visible.filter((entry) => !entry.isCluster);
+  const queuedRegular = queued.filter((entry) => !entry.isCluster);
+  const timeline = [...regular, ...queuedRegular];
+  const allVisible = [...visible, ...queued];
+  const latestOfPhase = (ph) =>
+    timeline
+      .filter((entry) => entry.ph === ph)
+      .sort((a, b) => (absoluteDay(a) ?? 0) - (absoluteDay(b) ?? 0) || a.index - b.index)
+      .at(-1) || null;
+  const currentPhase = PHASE_CODE[app.ix.s.phase] ?? null;
+  const pick = app.memoryPick?.key === key ? app.memoryPick : null;
+  let selected =
+    pick?.index != null
+      ? allVisible.find((entry) => entry.index === pick.index) || null
+      : null;
+  if (!selected && pick?.phase != null) selected = latestOfPhase(pick.phase);
+  if (!selected && currentPhase != null) {
+    selected =
+      timeline
+        .filter((entry) => entry.ph === currentPhase && absoluteDay(entry) === shownDay)
+        .sort((a, b) => a.index - b.index)
+        .at(-1) || null;
+  }
+  if (!selected) {
+    const decisions = timeline
+      .filter((entry) => entry.ph > 0)
+      .sort((a, b) => (absoluteDay(a) ?? 0) - (absoluteDay(b) ?? 0) || a.ph - b.ph);
+    selected = decisions.at(-1) || timeline.at(-1) || clusters.at(-1) || null;
+  }
+  const phasePicker = [1, 2, 3, 4, 5, 6]
+    .map((ph) => {
+      const n = timeline.filter((entry) => entry.ph === ph).length;
+      const active = selected?.ph === ph;
+      return `<button data-mem-phase="${ph}" aria-pressed="${active}" ${n ? "" : "disabled"}>${esc(phaseName(ph))}${n ? `<span>${n}</span>` : ""}</button>`;
+    })
+    .join("");
+  const detail = selected
+    ? memoryDetail(selected, visible, decoded.core, timeline)
+    : '<p class="note">No memories have been committed yet.</p>';
+  const clusterRows = clusters
+    .slice()
+    .sort((a, b) => b.w - a.w)
+    .slice(0, 40)
+    .map(
+      (entry) =>
+        `<tr data-mem-entry="${entry.index}" class="${selected?.index === entry.index ? "is-selected" : ""}"><td>${esc(phaseName(entry.ph))}</td><td>${fmt(entry.day)}</td><td>${fmt(entry.w)}</td><td>${entry.hasG ? "known" : "modelled"}</td></tr>`,
+    )
+    .join("");
+  const allRegular = timeline
+    .slice()
+    .sort(
+      (a, b) =>
+        (absoluteDay(a) ?? 0) - (absoluteDay(b) ?? 0) || a.ph - b.ph || a.index - b.index,
+    );
+  const recent = allRegular.slice(-250).reverse();
+  const bankRows = recent
+    .map(
+      (entry) =>
+        `<tr data-mem-entry="${entry.index}" class="${selected?.index === entry.index ? "is-selected" : ""}"><td>${esc(phaseName(entry.ph))}</td><td>M${fmt(entry.mo)} · D${fmt(entry.day)}${entry.pending ? ` ${chip("queued")}` : ""}</td><td>${entry.p[3] > 0 ? fmt(entry.p[3], 2) : "—"}</td><td>${fmt(entry.p[0], 2)}</td><td>${fmt(entry.p[1], 2)}</td><td>${fmt(entry.p[2], 2)}</td><td>${entry.hasG ? "✓" : ""}</td></tr>`,
+    )
+    .join("");
+  const accuracy = accuracySummary(decoded.core).filter((row) => row.n > 0);
+  const accuracyRows = accuracy
+    .map(
+      (row) =>
+        `<tr><td>${esc(phaseName(row.ph))}</td><td>${fmt(row.n)}</td><td>${fmt(row.mod, 3)}</td><td>${fmt(row.mem, 3)}</td><td>${fmt(row.acc, 3)}</td></tr>`,
+    )
+    .join("");
+  const body = `
+    <p class="note">${plural(regular.length, "committed decision")}${queuedRegular.length ? ` · ${plural(queuedRegular.length, "queued decision")}` : ""} · ${plural(clusters.length, "cluster centre")}${hidden > 0 ? ` · ${plural(hidden, "newer memory")} beyond day ${fmt(shownDay)} hidden` : ""}</p>
+    <div class="seg mem-phases" role="group" aria-label="Decision phase">${phasePicker}</div>
+    ${detail}
+    ${
+      clusters.length
+        ? `<div class="section-head"><h3>Cluster centres</h3><span class="note">${clusters.length}</span></div><div class="mem-table-wrap"><table class="table mem-table"><thead><tr><th>Phase</th><th>Day</th><th>Weight</th><th>Return</th></tr></thead><tbody>${clusterRows}</tbody></table></div>`
+        : ""
+    }
+    <div class="section-head"><h3>Memory bank</h3><span class="note">${allRegular.length > recent.length ? `newest ${fmt(recent.length)} of ${fmt(allRegular.length)}` : plural(allRegular.length, "entry", "entries")}${queuedRegular.length ? ` · ${plural(queuedRegular.length, "queued entry", "queued entries")}` : ""}</span></div>
+    ${
+      recent.length
+        ? `<div class="mem-table-wrap"><table class="table mem-table"><thead><tr><th>Phase</th><th>Day</th><th>w(s)</th><th>Model</th><th>Memory</th><th>Naive</th><th>Return</th></tr></thead><tbody>${bankRows}</tbody></table></div>`
+        : '<p class="note">The bank is empty.</p>'
+    }
+    ${
+      accuracyRows
+        ? `<details class="mem-accuracy"><summary>Memory vs model accuracy by phase</summary><table class="table mem-table"><thead><tr><th>Phase</th><th>Scored</th><th>Model MSE</th><th>Memory MSE</th><th>Accuracy weight</th></tr></thead><tbody>${accuracyRows}</tbody></table></details>`
+        : ""
+    }`;
+  return section(
+    app,
+    "agentMemory",
+    "Memory",
+    body,
+    `<button class="link" data-mem-refresh>Refresh</button>`,
+  );
+}
+
+function memoryDetail(entry, visible, core, timeline) {
+  const options = retrievalOptions(core);
+  const abs = absoluteDay(entry);
+  const pool = visible.filter((other) => {
+    if (other.ph !== entry.ph || other.index === entry.index) return false;
+    if (entry.isCluster || other.isCluster) return true;
+    const otherDay = absoluteDay(other);
+    return otherDay !== null && abs !== null && otherDay < abs;
+  });
+  const hits = retrieve(pool, entry, options);
+  const top = hits.slice(0, 10);
+  const z = zStats(visible, entry.ph);
+  const earlier = entry.isCluster
+    ? []
+    : timeline
+        .filter(
+          (other) =>
+            other.index !== entry.index &&
+            other.ph < entry.ph &&
+            absoluteDay(other) === abs,
+        )
+        .map((other) => ({
+          entry: other,
+          sim:
+            z && other.x.length === entry.x.length ? simState(entry.x, other.x, z) : null,
+        }))
+        .sort(
+          (a, b) =>
+            (b.sim ?? -Infinity) - (a.sim ?? -Infinity) || a.entry.ph - b.entry.ph,
+        );
+  const w = entry.p[3];
+  const hasW = Number.isFinite(w) && w >= 0;
+  const actual = actualReturn(entry, core?.p);
+  const share = hasW ? Math.max(0, Math.min(1, w)) : 0;
+  const neighbourRows = top
+    .map((hit, i) => {
+      const other = hit.entry;
+      return `<tr data-mem-entry="${other.index}"><td>${i + 1}</td><td>#${other.index}</td><td>${esc(phaseName(other.ph))}</td><td>${other.isCluster ? "cluster" : `M${fmt(other.mo)} · D${fmt(other.day)}`}</td><td>${fmt(hit.sim, 3)}</td><td>${fmt(hit.p, 3)}</td><td>${fmt(hit.actionSim, 3)}</td><td>${fmt(hit.local, 3)}</td><td>${other.isCluster ? chip("cluster") : ""}</td></tr>`;
+    })
+    .join("");
+  const earlierRows = earlier
+    .map(({ entry: other, sim }) => {
+      return `<tr data-mem-entry="${other.index}"><td>${esc(phaseName(other.ph))}</td><td>${other.pending ? chip("queued") : `#${other.index}`}</td><td>${sim === null ? "—" : fmt(sim, 3)}</td><td>${other.p[3] > 0 ? fmt(other.p[3], 2) : "—"}</td><td>${fmt(other.p[0], 2)}</td><td>${fmt(other.p[1], 2)}</td><td>${fmt(other.p[2], 2)}</td><td>${other.hasG ? "✓" : ""}</td></tr>`;
+    })
+    .join("");
+  return `<div class="mem-detail">
+    <div class="mem-detail-head"><div><strong>${esc(phaseName(entry.ph))}</strong><span>${entry.isCluster ? `cluster centre · ${plural(entry.w, "memory", "memories")}` : `Month ${fmt(entry.mo)}, day ${fmt(entry.day)} · ${entry.pending ? "queued today" : `bank #${entry.index}`}`}</span></div>${entry.isCluster ? chip("cluster") : entry.pending ? chip("queued") : ""}</div>
+    ${
+      hasW
+        ? `<div class="mem-weight"><span class="mem-weight-bar" title="Memory weight w(s)"><i style="width:${Math.round(share * 100)}%"></i></span><span><b>w(s) ${fmt(w, 2)}</b> memory · ${fmt(1 - w, 2)} rules model + heuristic</span></div>`
+        : '<p class="note">No w(s) was recorded for this entry.</p>'
+    }
+    <dl class="kv mem-kv">
+      <div><dt>Model f(s,a)</dt><dd>${fmt(entry.p[0], 3)}</dd></div>
+      <div><dt>Memory f_mem</dt><dd>${fmt(entry.p[1], 3)}</dd></div>
+      <div><dt>Naive</dt><dd>${fmt(entry.p[2], 3)}</dd></div>
+      <div><dt>w(s)</dt><dd>${hasW ? fmt(w, 3) : "—"}</dd></div>
+      ${actual === null ? "" : `<div><dt>Actual return</dt><dd>${fmt(actual, 3)}</dd></div>`}
+    </dl>
+    <div class="section-head"><h3>Main memories used</h3><span class="note">same phase · ${top.length} of ${hits.length} state neighbours</span></div>
+    ${
+      top.length
+        ? `<div class="mem-table-wrap"><table class="table mem-table"><thead><tr><th>#</th><th>Bank</th><th>Phase</th><th>Day</th><th>State sim</th><th>Branch p</th><th>Action sim</th><th>Local share</th><th></th></tr></thead><tbody>${neighbourRows}</tbody></table></div>`
+        : '<p class="note">No earlier memories of this phase were found.</p>'
+    }
+    ${
+      earlier.length
+        ? `<div class="section-head"><h3>Relevant earlier phases that day</h3><span class="note">${plural(earlier.length, "context memory", "context memories")}</span></div><div class="mem-table-wrap"><table class="table mem-table"><thead><tr><th>Phase</th><th>Source</th><th>State sim</th><th>w(s)</th><th>Model</th><th>Memory</th><th>Naive</th><th>Return</th></tr></thead><tbody>${earlierRows}</tbody></table></div>`
+        : ""
+    }
+    <p class="note">The agent retrieves only committed memories from the same phase. Earlier phases that day are ranked by cross-phase state similarity for context; they are not used by this decision. State similarity is recomputed from the surviving bank using the same root retrieval and action weighting as the lookahead.</p>
+  </div>`;
+}
+
+function agentDonations(app, ix, stats) {
+  let body;
+  if (!app.transferEvents) body = `<p class="note">Loading…</p>`;
+  else if (!stats)
+    body = `<p class="note">No donations given or received this month.</p>`;
+  else {
+    const given = [...stats.given.values()].sort((a, b) => b.amount - a.amount);
+    const got = [...stats.received.values()].sort((a, b) => b.amount - a.amount);
+    const list = (items, verb, prep) =>
+      items.length
+        ? `<ul class="timeline-list">${items
+            .map(
+              (x) =>
+                `<li><span class="ph">${esc(plotName(ix, x.plot))}</span><span>${verb} ${plural(x.amount, "carrot")} ${prep} ${esc(agentName(ix, x.id))}</span></li>`,
+            )
+            .join("")}</ul>`
+        : `<p class="note">None</p>`;
+    body = `<dl class="kv">
+      <div><dt>Given</dt><dd>${plural(stats.givenTotal, "carrot")}</dd></div>
+      <div><dt>Received</dt><dd>${plural(stats.receivedTotal, "carrot")}</dd></div>
+    </dl>
+    <div class="section-head"><h3>Gave to</h3></div>${list(given, "Gave", "to")}
+    <div class="section-head"><h3>Received from</h3></div>${list(got, "Received", "from")}`;
+  }
+  return section(app, "agentDonations", "Donations this month", body);
 }

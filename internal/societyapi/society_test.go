@@ -78,6 +78,55 @@ func TestSocietyHTTPReplaySurvivesSessionLoss(t *testing.T) {
 		t.Fatal("invalid path accepted")
 	}
 }
+func TestEventHistorySupportsFrameAndKindFilters(t *testing.T) {
+	t.Setenv("SELFORG_ENGINE_SECRET", "test-society-secret")
+	t.Setenv("SOCIETY_DATA_DIR", t.TempDir())
+	_, v := societyRequest(t, "POST", "runs", `{"seed":4,"settings":{"copies":2,"plots":3,"days":2,"months":2}}`)
+	var id string
+	_ = json.Unmarshal(v["id"], &id)
+	if code, _ := societyRequest(t, "POST", "runs/"+id+"/step", `{"count":32}`); code != 200 {
+		t.Fatal(code)
+	}
+	var all, one, filtered []society.Event
+	_, v = societyRequest(t, "GET", "runs/"+id+"/events", "")
+	_ = json.Unmarshal(v["events"], &all)
+	if len(all) == 0 {
+		t.Fatal("run recorded no events")
+	}
+	kind := all[0].Kind
+	_, v = societyRequest(t, "GET", "runs/"+id+"/events?kinds="+kind, "")
+	_ = json.Unmarshal(v["events"], &filtered)
+	for _, e := range filtered {
+		if e.Kind != kind {
+			t.Fatalf("kind filter returned %q", e.Kind)
+		}
+	}
+	want := 0
+	for _, e := range all {
+		if e.Kind == kind {
+			want++
+		}
+	}
+	if len(filtered) != want {
+		t.Fatalf("kind filter returned %d of %d %q events", len(filtered), want, kind)
+	}
+	var frame struct {
+		Events []society.Event `json:"events"`
+	}
+	_, v = societyRequest(t, "GET", "runs/"+id+"/frames/1", "")
+	_ = json.Unmarshal(v["snapshot"], &frame)
+	_, v = societyRequest(t, "GET", "runs/"+id+"/events?afterFrame=0&untilFrame=1", "")
+	_ = json.Unmarshal(v["events"], &one)
+	if len(one) != len(frame.Events) {
+		t.Fatalf("frame filter returned %d events, frame 1 has %d", len(one), len(frame.Events))
+	}
+	for i := range one {
+		if one[i].ID != frame.Events[i].ID || one[i].Kind != frame.Events[i].Kind {
+			t.Fatal("frame filter returned events from another frame")
+		}
+	}
+}
+
 func TestSocietyAsyncRunAndAuth(t *testing.T) {
 	t.Setenv("SELFORG_ENGINE_SECRET", "test-society-secret")
 	t.Setenv("SOCIETY_DATA_DIR", t.TempDir())
@@ -320,7 +369,7 @@ func TestPrivateStrategyValidatesHelpers(t *testing.T) {
 		{[][]string{{"one.go", "package main", "unexpected"}}, "[filename, source]"},
 		{[][]string{{"one.go", "package main"}, {"one.go", "package main"}}, "duplicate"},
 		{[][]string{{"aux.go", "package main"}}, "invalid"},
-		{[][]string{{"one.go", strings.Repeat(" ", 65536)}}, "64 KiB combined"},
+		{[][]string{{"one.go", strings.Repeat(" ", 1048576)}}, "1 MiB combined"},
 		{[][]string{{"one.go", "package main\nvar answer = 1"}}, "package variables"},
 	} {
 		for _, path := range []string{"strategies", "strategies/import"} {
