@@ -5,6 +5,7 @@ package society
 import (
 	"encoding/json"
 	"math/rand"
+	"time"
 )
 
 type Settings struct {
@@ -298,6 +299,8 @@ type World struct {
 	Months                  []MonthlyResult
 	political               *politicalState
 	Deciders                map[int]Decider
+	Parallel                int                                               `json:"-"` // LOCAL EXPERIMENT: concurrent deciders per phase; 0 = sequential
+	DecisionTime            func(agent int, wall time.Duration) time.Duration `json:"-"` // LOCAL EXPERIMENT: replaces the wall time charged against DecisionMS for custom deciders
 	rng                     *rand.Rand
 	weather                 []*rand.Rand
 	rngSource               *countedSource

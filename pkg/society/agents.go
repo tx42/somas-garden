@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -45,6 +46,9 @@ func (w *World) View(id int) Observation {
 func (w *World) decisions(phase string) map[int]Decision {
 	out := map[int]Decision{}
 	w.updateResidents()
+	if w.Parallel > 1 {
+		return w.decisionsParallel(phase, out)
+	}
 	for _, a := range w.Agents {
 		if !a.Alive && phase != "month_end" && phase != "close" {
 			continue
@@ -54,14 +58,67 @@ func (w *World) decisions(phase string) map[int]Decision {
 	return out
 }
 
+// LOCAL EXPERIMENT (not for submission): decisionsParallel builds every view in
+// agent order, sends the custom deciders' requests on up to w.Parallel goroutines,
+// then applies timeouts, rejections and memory in agent order. The timer starts
+// once a goroutine holds a slot, so waiting for a slot is not charged.
+func (w *World) decisionsParallel(phase string, out map[int]Decision) map[int]Decision {
+	type job struct {
+		a    *Agent
+		v    Observation
+		d    Decision
+		took time.Duration
+	}
+	var jobs []*job
+	for _, a := range w.Agents {
+		if !a.Alive && phase != "month_end" && phase != "close" {
+			continue
+		}
+		jobs = append(jobs, &job{a: a, v: w.decisionView(a, phase)})
+	}
+	slots := make(chan struct{}, w.Parallel)
+	var wg sync.WaitGroup
+	for _, j := range jobs {
+		if w.Deciders[j.a.ID] == nil {
+			continue
+		}
+		wg.Add(1)
+		slots <- struct{}{}
+		go func(j *job) {
+			defer func() { <-slots; wg.Done() }()
+			start := time.Now()
+			j.d = w.call(j.a, j.v)
+			j.took = time.Since(start)
+		}(j)
+	}
+	wg.Wait()
+	for _, j := range jobs {
+		if w.Deciders[j.a.ID] == nil {
+			j.d = w.call(j.a, j.v) // built-in policies are not timed
+		}
+		out[j.a.ID] = w.finishDecision(j.a, j.d, j.took)
+	}
+	return out
+}
+
 func (w *World) decide(a *Agent, phase string) Decision {
+	v := w.decisionView(a, phase)
+	start := time.Now()
+	d := w.call(a, v)
+	return w.finishDecision(a, d, time.Since(start))
+}
+
+func (w *World) decisionView(a *Agent, phase string) Observation {
 	v := w.rawView(a.ID)
 	if w.Deciders[a.ID] != nil {
 		v = detachView(v)
 	}
 	v.Phase = phase
 	v.RandomSeed = w.privateSeed(a.ID, phase)
-	start := time.Now()
+	return v
+}
+
+func (w *World) call(a *Agent, v Observation) Decision {
 	var d Decision
 	func() {
 		defer func() {
@@ -77,7 +134,14 @@ func (w *World) decide(a *Agent, phase string) Decision {
 			d = builtinDecision(v, w.Teams[a.Team])
 		}
 	}()
-	if time.Since(start) > time.Duration(w.Settings.DecisionMS)*time.Millisecond && w.Deciders[a.ID] != nil && d.Error == "" {
+	return d
+}
+
+func (w *World) finishDecision(a *Agent, d Decision, took time.Duration) Decision {
+	if w.DecisionTime != nil && w.Deciders[a.ID] != nil {
+		took = w.DecisionTime(a.ID, took)
+	}
+	if took > time.Duration(w.Settings.DecisionMS)*time.Millisecond && w.Deciders[a.ID] != nil && d.Error == "" {
 		d = Decision{Error: "Agent exceeded its decision time budget"}
 	}
 	if d.Error != "" {
