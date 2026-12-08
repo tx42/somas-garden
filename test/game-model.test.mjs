@@ -12,6 +12,8 @@ import {
   phaseStory,
   plotSummary,
   hemicycleSeats,
+  eventText,
+  transferLedger,
   PHASES,
 } from "../public/game/model.js";
 
@@ -248,6 +250,115 @@ test("ranking, crop events and relief have an observer readout", () => {
     /4 carrots donated to Trade.*Residents gave 1 carrot to neighbours\./,
   );
 });
+test("trades and sanctions name both sides and show amounts", () => {
+  assert.equal(
+    eventText({ kind: "resident_donation", actor: 0, target: 1, amount: 3, plot: 0 }, ix),
+    "Resident 0 gave 3 carrots to Resident 1",
+  );
+  assert.equal(
+    eventText({ kind: "gift", actor: 0, target: 1, amount: 2, plot: 0 }, ix),
+    "Trade sent 2 carrots to Resident 1",
+  );
+  assert.match(
+    eventText(
+      {
+        kind: "sanction_applied",
+        actor: 2,
+        amount: 4,
+        plot: 0,
+        message: "Justice applied fine for breach 7",
+      },
+      ix,
+    ),
+    /Justice Resident 1 fined Resident 2 4 carrots for breach 7/,
+  );
+  assert.match(
+    eventText(
+      {
+        kind: "justice_order",
+        actor: 1,
+        message: "lastPlace for resident 3 scheduled for breach 7",
+      },
+      ix,
+    ),
+    /Justice Resident 1 scheduled last place for Resident 2 \(breach 7\)/,
+  );
+  assert.equal(
+    eventText({ kind: "ration_breach", actor: 2, plot: 0, amount: 3 }, ix),
+    "Resident 2 exceeded the harvest quota by 3 carrots",
+  );
+  assert.equal(
+    eventText({ kind: "harvest_order", plot: 0, members: [1, 0, 2] }, ix),
+    "Harvest order: Resident 1 → Resident 0 → Resident 2",
+  );
+  assert.match(
+    eventText(
+      {
+        kind: "sanction_applied",
+        actor: 2,
+        amount: 4,
+        plot: 0,
+        message:
+          "Justice applied fine for breach 7: Harvest exceeded the agreed quota by 3",
+      },
+      ix,
+    ),
+    /for breach 7: Harvest exceeded the agreed quota by 3/,
+  );
+  assert.match(
+    eventText(
+      {
+        kind: "justice_order",
+        actor: 1,
+        message:
+          "warning for resident 3 scheduled for breach 7: Harvest exceeded the agreed quota by 3",
+      },
+      ix,
+    ),
+    /\(breach 7: Harvest exceeded the agreed quota by 3\)/,
+  );
+});
+test("transfer ledger rolls up people, plots and inter-plot flows", () => {
+  const extra = (id, plotId) => ({
+    ...residents[0],
+    id,
+    name: `Resident ${id}`,
+    plot: plotId,
+  });
+  const ix2 = indexSnapshot({
+    ...snapshot,
+    plots: [plot, { ...plot, id: 1, name: "Plot B", roles: { trade: 3, justice: 4 } }],
+    agents: [...residents, extra(3, 1), extra(4, 1)],
+  });
+  const at = { month: 1, day: 4, absoluteDay: 4, phase: "transfers" };
+  const events = [
+    { ...at, id: 1, kind: "resident_donation", actor: 0, target: 1, amount: 3, plot: 0 },
+    { ...at, id: 2, kind: "donation", actor: 2, target: 0, amount: 1, plot: 0 },
+    { ...at, id: 3, kind: "gift", actor: 0, target: 1, amount: 2, plot: 0 },
+    { ...at, id: 4, kind: "gift", actor: 0, target: 3, amount: 5, plot: 0 },
+    { ...at, id: 5, kind: "received", actor: 3, target: 0, amount: 5, plot: 1 },
+  ];
+  const ledger = transferLedger(events, ix2);
+  assert.equal(ledger.rows.length, 4);
+  assert.equal(ledger.rows.find((r) => r.id === 4).toPlot, 1);
+  assert.deepEqual(
+    {
+      peer: ledger.plots.get(0).peer,
+      toTrade: ledger.plots.get(0).toTrade,
+      giftsSent: ledger.plots.get(0).giftsSent,
+      giftsReceived: ledger.plots.get(0).giftsReceived,
+      out: ledger.plots.get(0).out,
+    },
+    { peer: 3, toTrade: 1, giftsSent: 7, giftsReceived: 2, out: 5 },
+  );
+  assert.equal(ledger.plots.get(1).giftsReceived, 5);
+  assert.equal(ledger.plots.get(1).in, 5);
+  assert.equal(ledger.agents.get(0).givenTotal, 10);
+  assert.equal(ledger.agents.get(0).receivedTotal, 1);
+  assert.equal(ledger.agents.get(0).given.get("3|1").amount, 5);
+  assert.equal(ledger.flows.get("0|1").amount, 5);
+});
+
 test("the hemicycle seats every voter inside the chamber, ordered left to right", () => {
   for (const n of [1, 2, 5, 36, 120, 300]) {
     const seats = hemicycleSeats(n, 600, 300);

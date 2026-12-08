@@ -739,8 +739,8 @@ export class Setup {
             ? selected[0]
             : selected.find((f) => f.name === "agent.go");
         if (!entry) throw new Error("Include agent.go when selecting multiple files.");
-        if (selected.reduce((bytes, f) => bytes + f.size, 0) > 65536)
-          throw new Error("Go files must fit within 64 KiB combined.");
+        if (selected.reduce((bytes, f) => bytes + f.size, 0) > 1048576)
+          throw new Error("Go files must fit within 1 MiB combined.");
         const source = await entry.text();
         const files = await Promise.all(
           selected.filter((f) => f !== entry).map(async (f) => [f.name, await f.text()]),

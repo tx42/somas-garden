@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	randv2 "math/rand/v2"
 	"net/http"
 	"os"
@@ -125,7 +126,22 @@ func saveCheckpoint(id string, index int, world *society.World) error {
 		_ = os.Remove(name + ".tmp")
 		return e
 	}
-	return os.Rename(name+".tmp", name)
+	return replaceFile(name+".tmp", name)
+}
+
+// replaceFile renames src over dst. On Windows the rename fails with "Access is
+// denied" while another handle holds dst open, such as a request reading the
+// run index, an antivirus scan or a file watcher. Those holds are brief, so
+// retry for up to about two seconds before reporting the error.
+func replaceFile(src, dst string) error {
+	var e error
+	for attempt := 1; attempt <= 20; attempt++ {
+		if e = os.Rename(src, dst); e == nil || !errors.Is(e, fs.ErrPermission) {
+			return e
+		}
+		time.Sleep(time.Duration(attempt) * 10 * time.Millisecond)
+	}
+	return e
 }
 
 func readCheckpoint(id string, index int) (*society.World, error) {
@@ -170,7 +186,7 @@ func (s *societyRun) saveFrame() error {
 		_ = os.Remove(name + ".tmp")
 		return e
 	}
-	if e = os.Rename(name+".tmp", name); e != nil {
+	if e = replaceFile(name+".tmp", name); e != nil {
 		return e
 	}
 	// The index is the commit marker. A crash before its replacement leaves the
@@ -197,7 +213,7 @@ func (s *societyRun) saveIndex() error {
 	if e = os.WriteFile(p+".tmp", b, 0600); e != nil {
 		return e
 	}
-	return os.Rename(p+".tmp", p)
+	return replaceFile(p+".tmp", p)
 }
 func loadRun(id string) (*societyRun, error) {
 	if !validRunID(id) {
@@ -424,7 +440,7 @@ func SocietyHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(parts) == 3 && parts[2] == "events" && r.Method == "GET" {
-		start := 0
+		start, end := 0, len(s.Frames)
 		if q := r.URL.Query().Get("afterFrame"); q != "" {
 			if n, e := strconv.Atoi(q); e == nil {
 				start = n + 1
@@ -432,6 +448,11 @@ func SocietyHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		if start < 0 {
 			start = 0
+		}
+		if q := r.URL.Query().Get("untilFrame"); q != "" {
+			if n, e := strconv.Atoi(q); e == nil && n >= 0 {
+				end = min(end, n+1)
+			}
 		}
 		events := []society.Event{}
 		plot, actor := -2, -2
@@ -441,7 +462,13 @@ func SocietyHandler(w http.ResponseWriter, r *http.Request) {
 		if q := r.URL.Query().Get("actor"); q != "" {
 			actor, _ = strconv.Atoi(q)
 		}
-		for i := start; i < len(s.Frames); i++ {
+		kinds := map[string]bool{}
+		for _, k := range strings.Split(r.URL.Query().Get("kinds"), ",") {
+			if k = strings.TrimSpace(k); k != "" {
+				kinds[k] = true
+			}
+		}
+		for i := start; i < end; i++ {
 			b, e := readFrame(s.ID, i)
 			if e != nil {
 				continue
@@ -453,6 +480,9 @@ func SocietyHandler(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			for _, event := range f.Events {
+				if len(kinds) > 0 && !kinds[event.Kind] {
+					continue
+				}
 				if (plot == -2 || event.Plot == plot) && (actor == -2 || event.Actor == actor) {
 					events = append(events, event)
 				}

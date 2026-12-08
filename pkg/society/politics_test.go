@@ -2,6 +2,7 @@ package society
 
 import (
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -509,6 +510,19 @@ func TestJusticeCannotSanctionAnInventedOrSpentBreach(t *testing.T) {
 	w.justicePhase(map[int]Decision{0: {Orders: []Order{order}}})
 	if len(w.Pending) != 0 {
 		t.Fatal("same evidence reused")
+	}
+	applied := false
+	for _, ev := range w.Events {
+		if ev.Kind != "sanction_applied" {
+			continue
+		}
+		applied = true
+		if !strings.Contains(ev.Message, "took excess") {
+			t.Fatalf("sanction lost the breach detail: %q", ev.Message)
+		}
+	}
+	if !applied {
+		t.Fatal("missing sanction event")
 	}
 }
 

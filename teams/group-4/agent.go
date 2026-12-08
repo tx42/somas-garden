@@ -2,8 +2,7 @@
 
 // somas:api=9
 // Dialists v5. Our team's dials are fixed at:
-// entrepreneurial 0.1, power 0.1, generosity 0.6, restraint 0.4.
-// Re-tuned on the current rules; each dial is the middle of its tied range.
+// entrepreneurial 0.1, voteYes 0.3, generosity 0.6, restraint 0.4, appetite 0.8.
 // v5 adds insured appetite and a last-day feast (see README).
 package main
 
@@ -11,11 +10,12 @@ import "math"
 
 const (
 	entrepreneurial = 0.1
+	voteYes         = 0.3
 	generosity      = 0.6
 	restraint       = 0.4
 	// Insured appetite: once our Trade rep holds enough carrots to rescue a
 	// blighted plot, ordinary residents eat this share of their surplus.
-	appetite  = 0.5
+	appetite  = 0.8
 	insurance = 0.5 // relief fund, as a share of the largest other plot's residents
 )
 
@@ -138,7 +138,7 @@ func harvest(v View) int {
 	want := max(0, need-v.Self.Food)
 	if rep, ok := p.Roles["trade"]; ok && rep == v.Self.ID {
 		want = max(want, min(2*need, v.Settings.RepresentativeCapacity-v.Self.Food))
-	} else if v.Self.Food <= need {
+	} else {
 		want = max(want, share)
 	}
 	if q := p.Rules["quota"]; q.Mode == "limited" {
@@ -153,7 +153,7 @@ func quota(v View) int {
 }
 
 // Build the plot's institutions in order: government, Trade rep, ranked
-// harvest, then our quota once the field is down to 70%.
+// harvest, then our quota once the field is at or below 85%.
 func nextMotion(v View) (Proposal, bool) {
 	p := v.Plots[v.Self.Plot]
 	if len(p.Residents) == 0 {
@@ -164,14 +164,14 @@ func nextMotion(v View) (Proposal, bool) {
 		options = append(options, Proposal{Kind: "found", Plot: p.ID})
 	} else {
 		if _, ok := p.Roles["trade"]; !ok {
-			options = append(options, Proposal{Kind: "elect", Plot: p.ID, Key: "trade", Target: p.Residents[0]})
+			options = append(options, Proposal{Kind: "elect", Plot: p.ID, Key: "trade", Target: v.Self.ID})
 		}
 		if p.Rules["harvestOrder"].Mode != "ranked" {
 			options = append(options, Proposal{Kind: "policy", Plot: p.ID, Key: "harvestOrder", Rule: Rule{Mode: "ranked"}})
 		}
 		q := Proposal{Kind: "policy", Plot: p.ID, Key: "quota", Rule: Rule{Mode: "limited", Amount: float64(quota(v))}}
 		cur := p.Rules["quota"]
-		low := p.Stock != nil && float64(*p.Stock) <= (0.5+0.5*restraint)*float64(p.Capacity)
+		low := p.Stock != nil && float64(*p.Stock) <= 0.85*float64(p.Capacity)
 		if (cur.Mode == "limited" && math.Abs(cur.Amount-q.Rule.Amount) >= 1) || (cur.Mode != "limited" && low) {
 			options = append(options, q)
 		}
@@ -208,7 +208,7 @@ func votes(v View) []VoteChoice {
 		}
 		// back an institution only some of the time: one Yes is enough to pass
 		yes := func() string {
-			if chance(v, 100+int64(i)) < entrepreneurial {
+			if chance(v, 100+int64(i)) < voteYes {
 				return "yes"
 			}
 			return ""
@@ -226,8 +226,8 @@ func votes(v View) []VoteChoice {
 				choice = "no"
 			} else if math.Abs(in.Rule.Amount-level) <= 1 {
 				choice = yes()
-			} else if in.Rule.Amount < level-1 {
-				choice = "no" // too tight, nothing left to donate
+			} else {
+				choice = "no" // too tight or too loose
 			}
 		case in.Kind == "repeal" && in.Key == "harvestOrder":
 			choice = "no"
@@ -251,7 +251,7 @@ func votes(v View) []VoteChoice {
 	return out
 }
 
-// Justice gives warnings. Everyone gives half their spare food to Trade, and
+// Justice gives warnings. Everyone gives 60% of their spare food to Trade, and
 // Trade sends food to the plot that needs the most blight relief.
 func give(v View, a *Action) {
 	p := v.Plots[v.Self.Plot]
@@ -284,8 +284,8 @@ func give(v View, a *Action) {
 		return
 	}
 	need := v.Plots[target].AidNeeded
-	amount := max(share, min(need, spare))
-	a.Gift = &Offer{To: v.Plots[target].Roles["trade"], Amount: min(amount, spare)}
+	amount := min(need, spare)
+	a.Gift = &Offer{To: v.Plots[target].Roles["trade"], Amount: amount}
 }
 
 // Don't donate if the rep's store is already 3/4 full.

@@ -91,6 +91,98 @@ export function dayLabel(s, absoluteDay) {
 }
 export const absoluteToday = (s) => s.absoluteDay;
 
+export const TRANSFER_KINDS = ["donation", "resident_donation", "gift"];
+export const TRANSFER_FETCH_KINDS = [...TRANSFER_KINDS, "received"];
+
+/** Donation and gift flows, rolled up by resident, plot and inter-plot route. */
+export function transferLedger(events, ix) {
+  const plots = new Map();
+  for (const p of ix?.plots?.values() || [])
+    plots.set(p.id, {
+      id: p.id,
+      peer: 0,
+      toTrade: 0,
+      giftsSent: 0,
+      giftsReceived: 0,
+      out: 0,
+      in: 0,
+      count: 0,
+    });
+  const agents = new Map();
+  const rows = [];
+  const flows = new Map();
+  const received = new Map();
+  const key = (actor, target, day, amount) => `${actor}|${target}|${day}|${amount}`;
+  for (const e of events || [])
+    if (e.kind === "received")
+      received.set(key(e.actor, e.target, e.absoluteDay, e.amount), e.plot);
+  const ensure = (id) => {
+    let a = agents.get(id);
+    if (!a) {
+      a = {
+        id,
+        givenTotal: 0,
+        receivedTotal: 0,
+        given: new Map(),
+        received: new Map(),
+      };
+      agents.set(id, a);
+    }
+    return a;
+  };
+  const bump = (map, id, plot, amount) => {
+    const k = `${id}|${plot}`;
+    const x = map.get(k) || { id, plot, amount: 0, count: 0 };
+    x.amount += amount;
+    x.count++;
+    map.set(k, x);
+  };
+  for (const e of events || []) {
+    if (!TRANSFER_KINDS.includes(e.kind)) continue;
+    const from = e.actor;
+    const to = e.target;
+    const amount = Number(e.amount) || 0;
+    const fromPlot = e.plot;
+    let toPlot = fromPlot;
+    if (e.kind === "gift") {
+      const live = Number(ix?.agents?.get(to)?.plot);
+      toPlot =
+        Number.isInteger(live) && live >= 0
+          ? live
+          : (received.get(key(to, from, e.absoluteDay, e.amount)) ?? fromPlot);
+    }
+    rows.push({ ...e, from, to, amount, fromPlot, toPlot });
+    const giver = ensure(from);
+    const taker = ensure(to);
+    giver.givenTotal += amount;
+    taker.receivedTotal += amount;
+    bump(giver.given, to, toPlot, amount);
+    bump(taker.received, from, fromPlot, amount);
+    const fp = plots.get(fromPlot);
+    const tp = plots.get(toPlot);
+    if (fp) fp.count++;
+    if (e.kind === "resident_donation") {
+      if (fp) fp.peer += amount;
+    } else if (e.kind === "donation") {
+      if (fp) fp.toTrade += amount;
+    } else if (e.kind === "gift") {
+      if (fp) fp.giftsSent += amount;
+      if (tp) tp.giftsReceived += amount;
+      if (fromPlot !== toPlot) {
+        if (fp) fp.out += amount;
+        if (tp) tp.in += amount;
+        const fk = `${fromPlot}|${toPlot}`;
+        const flow = flows.get(fk) || { from: fromPlot, to: toPlot, amount: 0, count: 0 };
+        flow.amount += amount;
+        flow.count++;
+        flows.set(fk, flow);
+      }
+    }
+  }
+  rows.sort((a, b) => a.absoluteDay - b.absoluteDay || a.id - b.id);
+  return { rows, agents, plots, flows };
+}
+
 // ---------------------------------------------------------------------------
 // Laws
 
@@ -623,6 +715,47 @@ export function notableEvents(ix, prev) {
           plot: e.plot,
           text: `${plotName(ix, e.plot)}'s government dissolved`,
         });
+  if (s.phase === "environment")
+    for (const e of ev)
+      if (e.kind === "sanction_applied")
+        out.push({
+          tone: "no",
+          icon: "crown",
+          plot: e.plot,
+          breach: true,
+          text: `${plotName(ix, e.plot)} · ${eventText(e, ix)}`,
+        });
+  if (s.phase === "harvest") {
+    for (const e of ev)
+      if (e.kind === "ration_breach")
+        out.push({
+          tone: "no",
+          icon: "alert",
+          plot: e.plot,
+          breach: true,
+          text: `${plotName(ix, e.plot)} · ${eventText(e, ix)}`,
+        });
+  }
+  if (s.phase === "transfers") {
+    for (const e of ev) {
+      if (e.kind === "justice_order")
+        out.push({
+          tone: "no",
+          icon: "crown",
+          plot: e.plot,
+          breach: true,
+          text: `${plotName(ix, e.plot)} · ${eventText(e, ix)}`,
+        });
+      else if (e.kind === "order_rejected")
+        out.push({
+          tone: "no",
+          icon: "close",
+          plot: e.plot,
+          breach: true,
+          text: `${plotName(ix, e.plot)} · ${eventText(e, ix)}`,
+        });
+    }
+  }
   if (s.phase === "voting") {
     // The same decision taken in several plots is announced once.
     const decided = (s.proposals || []).filter(
@@ -695,6 +828,57 @@ export function eventText(e, ix) {
       return "Rejoined the plot";
     case "proposal":
       return `Tabled ${lcFirst(e.message)}`;
+    case "harvest_order":
+      return e.members?.length && ix
+        ? `Harvest order: ${e.members.map((id) => agentName(ix, id)).join(" → ")}`
+        : e.message;
+    case "ration_breach":
+      return `${agentName(ix, e.actor)} exceeded the harvest quota by ${plural(e.amount || 0, "carrot")}`;
+    case "donation":
+      return `${agentName(ix, e.actor)} donated ${plural(e.amount || 0, "carrot")} to Trade (${agentName(ix, e.target)})`;
+    case "resident_donation":
+      return `${agentName(ix, e.actor)} gave ${plural(e.amount || 0, "carrot")} to ${agentName(ix, e.target)}`;
+    case "gift": {
+      const there = Number(ix?.agents?.get(e.target)?.plot);
+      const where =
+        Number.isInteger(there) && there !== e.plot ? ` in ${plotName(ix, there)}` : "";
+      return `Trade sent ${plural(e.amount || 0, "carrot")} to ${agentName(ix, e.target)}${where}`;
+    }
+    case "received": {
+      const there = Number(ix?.agents?.get(e.target)?.plot);
+      const where =
+        Number.isInteger(there) && there !== e.plot ? ` in ${plotName(ix, there)}` : "";
+      return `${agentName(ix, e.actor)} received ${plural(e.amount || 0, "carrot")} from ${agentName(ix, e.target)}${where}`;
+    }
+    case "justice_order": {
+      const m = /^(\S+) for resident (\d+) scheduled for breach (\d+)(?::\s*(.*))?$/.exec(
+        e.message || "",
+      );
+      if (!m) return `Justice ${agentName(ix, e.actor)}: ${e.message}`;
+      const label = m[1] === "lastPlace" ? "last place" : m[1];
+      const detail = m[4] ? `: ${m[4]}` : "";
+      return `Justice ${agentName(ix, e.actor)} scheduled ${label} for ${agentName(ix, Number(m[2]) - 1)} (breach ${m[3]}${detail})`;
+    }
+    case "sanction_applied": {
+      const raw = /^Justice applied (\S+) for breach (\d+)(?::\s*(.*))?$/.exec(
+        e.message || "",
+      );
+      const kind = raw ? raw[1] : "";
+      const breach = raw ? ` for breach ${raw[2]}${raw[3] ? `: ${raw[3]}` : ""}` : "";
+      const amount = Number(e.amount) || 0;
+      const target = agentName(ix, e.actor);
+      const officer = ix?.plots?.get(e.plot)?.roles?.justice;
+      const who = Number.isInteger(officer)
+        ? `Justice ${agentName(ix, officer)}`
+        : "Justice";
+      if (kind === "fine")
+        return `${who} fined ${target} ${plural(amount, "carrot")}${breach}`;
+      if (kind === "lastPlace") return `${who} gave ${target} last place${breach}`;
+      if (kind === "warning") return `${who} warned ${target}${breach}`;
+      return `${who} sanctioned ${target}${breach}`;
+    }
+    case "order_rejected":
+      return `Justice ${agentName(ix, e.actor)} order rejected: ${e.message}`;
     case "death":
       return "Excluded";
     default:

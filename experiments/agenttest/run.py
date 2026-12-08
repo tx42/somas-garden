@@ -10,7 +10,7 @@ import subprocess
 
 
 ROOT = Path(__file__).resolve().parents[2]
-MAX_SOURCE_BYTES = 64 * 1024
+MAX_SOURCE_BYTES = 1024 * 1024
 
 
 def load_sources(entry, helpers):
@@ -24,7 +24,7 @@ def load_sources(entry, helpers):
             data = source.read(MAX_SOURCE_BYTES - total + 1)
         total += len(data)
         if total > MAX_SOURCE_BYTES:
-            raise ValueError("agent sources exceed 64 KiB combined")
+            raise ValueError("agent sources exceed 1 MiB combined")
         return data.decode("utf-8")
 
     payload = {"name": "Experiment", "source": read_source(entry)}

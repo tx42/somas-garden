@@ -79,7 +79,7 @@ export function renderChronicle(app) {
       if (failed.length)
         items.push(["close", "no", `${plural(failed.length, "motion")} failed`]);
       for (const n of notes.filter((x) =>
-        ["alert", "sprout", "excluded"].includes(x.icon),
+        ["alert", "sprout", "excluded", "crown", "close"].includes(x.icon),
       ))
         items.push([n.icon, n.tone, n.text]);
       if (deaths && !notes.some((x) => x.icon === "excluded"))
@@ -108,9 +108,26 @@ export function renderChronicle(app) {
   const passedAll = monthProposals.filter(passedStatus).length;
   const govs = s.plots.filter((p) => p.government).length;
   const months = pb.months || s.months || [];
+  const breaches = [];
+  for (const [key, notes] of app.notables) {
+    const [month, day] = key.split(":").map(Number);
+    if (month !== s.month) continue;
+    for (const n of notes) if (n.breach) breaches.push({ day, ...n });
+  }
+  breaches.sort((a, b) => a.day - b.day);
+  const recentBreaches = breaches.slice(-12);
   const html = `<div class="page-head"><div><h1>Chronicle</h1><p>Month ${s.month}</p></div></div>
     <div class="chron"><div class="days">${cards || `<p class="note">Nothing yet</p>`}</div>
     <aside><div class="aside-card"><h3>Month ${s.month} so far</h3><dl class="kv"><div><dt>Governments now</dt><dd>${govs}</dd></div><div><dt>Motions tabled</dt><dd>${monthProposals.length}</dd></div><div><dt>Motions passed</dt><dd>${passedAll}</dd></div><div><dt>Exclusions</dt><dd>${fmt(s.stats?.exclusions ?? s.stats?.deaths ?? 0)}</dd></div><div><dt>Active</dt><dd>${fmt(s.stats?.alive || 0)}</dd></div></dl></div>
+    ${
+      recentBreaches.length
+        ? `<div class="aside-card"><h3>Breaches this month</h3><dl class="kv">${recentBreaches
+            .map((n) => `<div><dt>Day ${n.day}</dt><dd>${esc(n.text)}</dd></div>`)
+            .join(
+              "",
+            )}</dl>${breaches.length > recentBreaches.length ? `<p class="note">${breaches.length - recentBreaches.length} earlier entries…</p>` : ""}</div>`
+        : ""
+    }
     ${
       months.length
         ? `<div class="aside-card"><h3>Earlier months</h3><table class="table"><thead><tr><th>Month</th><th>Best team</th><th>Exclusions</th></tr></thead><tbody>${months
