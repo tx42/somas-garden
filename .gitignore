@@ -29,3 +29,7 @@ experiments/**/*.svg
 experiments/**/RESULTS.md
 experiments/**/BLIGHT_PLOT_RESULTS.md
 experiments/agenttest/build-*/
+
+# simtest output (team/simtest -replay / -csv)
+replays/
+results/

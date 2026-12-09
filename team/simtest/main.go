@@ -1,7 +1,8 @@
 // Temporary full-game test: all six coursework groups, default settings,
 // reporting per month scores, plots, offices and key events. Delete when done.
 //
-//	go run ./team/simtest -seed 42 -months 3 [-parallel 4] [-stop-day 3] [-decision-ms 100]
+//	go run ./team/simtest -seed 42 -months 3 [-decision-ms 100] [-parallel N] [-stop-day 3]
+//		[-set blightChance=0.1 ...] [-csv out/dir] [-replay] [-lineup preset:stockpiler,group-4,...]
 package main
 
 import (
@@ -29,15 +30,40 @@ const defaultLineup = "group-1,group-4,group-6,group-2,group-3,group-5"
 func main() {
 	seed := flag.Int64("seed", 42, "seed")
 	months := flag.Int("months", 3, "months")
-	parallel := flag.Int("parallel", 4, "concurrent deciders per phase (0 = sequential engine)")
+	parallel := flag.Int("parallel", -1, "concurrent deciders per phase (0 = sequential engine; -1 = auto: 8 when the budget is at least 1000 ms, else 4)")
 	stopDay := flag.Int("stop-day", 0, "stop after this many days (0 = run to the end)")
-	decisionMS := flag.Int("decision-ms", 100, "decision budget in ms (official evaluation uses 100; 0 = engine default)")
+	decisionMS := flag.Int("decision-ms", 1000, "decision budget in ms (default matches the web server; 0 = engine default)")
 	dump := flag.String("dump", "", "write the hashed event stream and final state, one JSON per line")
 	timer := flag.String("timer", "auto", "time charged against the decision budget: wall, cpu (strategy process CPU + overhead), or auto (wall when sequential, cpu when parallel)")
 	overheadMS := flag.Float64("overhead-ms", 3, "fixed per-call overhead added to CPU time when -timer=cpu")
 	lineupFlag := flag.String("lineup", defaultLineup, "comma-separated teams/<dir> names or preset:<policy>")
+	replay := flag.Bool("replay", false, "write replays/amoeboids-<id>.json, the same file as the web UI's Download replay")
+	replayWeb := flag.Bool("replay-web", false, "like -replay, and also save the run under .local/data/society/runs so the web UI lists it in Saved worlds")
+	replayDir := flag.String("replay-dir", "replays", "directory for -replay files")
+	csvDir := flag.String("csv", "", "write experiment CSVs (monthly, daily, per plot, per agent) into this directory")
+	runLabel := flag.String("run", "", "run label written into every CSV row (default: the lineup)")
+	subject := flag.Int("subject", 0, "lineup slot under study; COHORT in the CSVs is every other team")
+	var sets setFlags
+	flag.Var(&sets, "set", "override a game setting, repeatable: -set blightChance=0.1 -set plots=8 -set weatherRates=[12,8,4] (names as in pkg/society Settings, any case; applied after -months and -decision-ms)")
 	flag.Parse()
 	lineup := strings.Split(*lineupFlag, ",")
+	s := society.DefaultSettings()
+	s.Months = *months
+	if *decisionMS > 0 {
+		s.DecisionMS = *decisionMS
+	}
+	if err := sets.apply(&s); err != nil {
+		fmt.Fprintln(os.Stderr, "-set:", err)
+		os.Exit(1)
+	}
+	if *parallel < 0 {
+		// On an 8-core laptop 8-way is the fastest (12 and 16 are no faster) but
+		// inflates timing about 1.3x; 4-way keeps timing close to a sequential run.
+		*parallel = 4
+		if s.DecisionMS >= 1000 {
+			*parallel = 8
+		}
+	}
 	procs := max(1, *parallel)
 	var teams []society.Team
 	var workers []*pool
@@ -73,11 +99,6 @@ func main() {
 		workers = append(workers, pl)
 		teams = append(teams, society.Team{Name: name, Policy: "minimalist"})
 	}
-	s := society.DefaultSettings()
-	s.Months = *months
-	if *decisionMS > 0 {
-		s.DecisionMS = *decisionMS
-	}
 	w, err := society.New(s, teams, *seed)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -87,11 +108,16 @@ func main() {
 	if *timer == "auto" {
 		*timer = "wall"
 		if *parallel > 1 {
-			*timer = "cpu"
+			// The CPU timer is Windows-only; elsewhere auto stays on wall time.
+			if cyclesPerSecond = calibrateCycles(); cyclesPerSecond > 0 {
+				*timer = "cpu"
+			}
 		}
 	}
 	if *timer == "cpu" {
-		cyclesPerSecond = calibrateCycles()
+		if cyclesPerSecond <= 0 {
+			cyclesPerSecond = calibrateCycles()
+		}
 		if cyclesPerSecond <= 0 {
 			fmt.Fprintln(os.Stderr, "CPU timer unavailable on this platform; use -timer=wall")
 			os.Exit(1)
@@ -110,6 +136,9 @@ func main() {
 		}
 	}
 	fmt.Printf("seed %d, %d months x %d days, %d teams x %d, parallel %d, decisionMS %d, stop-day %d\n", *seed, s.Months, s.Days, len(teams), s.Copies, *parallel, s.DecisionMS, *stopDay)
+	if len(sets) > 0 {
+		fmt.Printf("settings changed: %s\n", strings.Join(sets, " "))
+	}
 	hash := sha256.New()
 	var dumpFile *os.File
 	if *dump != "" {
@@ -128,6 +157,27 @@ func main() {
 	kinds := map[string]bool{"blight": true, "plot_failed": true, "blight_rescued": true, "excluded": true, "bumper": true, "dissolution": true}
 	ev := map[string]int{}
 	monthTimeouts := make([]int, len(teams))
+	var rec *replayWriter
+	if *replay || *replayWeb {
+		if rec, err = newReplayWriter(*replayDir, *replayWeb); err == nil {
+			err = rec.frame(w)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "replay:", err)
+			os.Exit(1)
+		}
+	}
+	var mx *metrics
+	if *csvDir != "" {
+		label := *runLabel
+		if label == "" {
+			label = *lineupFlag
+		}
+		if mx, err = newMetrics(*csvDir, label, *seed, teams, *subject); err != nil {
+			fmt.Fprintln(os.Stderr, "csv:", err)
+			os.Exit(1)
+		}
+	}
 	start := time.Now()
 	for !w.Done {
 		t0 := time.Now()
@@ -136,6 +186,12 @@ func main() {
 			os.Exit(1)
 		}
 		phaseTime[w.Phase] += time.Since(t0)
+		if rec != nil {
+			if err := rec.frame(w); err != nil {
+				fmt.Fprintln(os.Stderr, "replay:", err)
+				os.Exit(1)
+			}
+		}
 		for i, pl := range workers {
 			if err := pl.failure(); err != nil {
 				fmt.Fprintln(os.Stderr, teams[i].Name, err)
@@ -147,6 +203,9 @@ func main() {
 				continue
 			}
 			seen[e.ID] = true
+			if mx != nil {
+				mx.event(w, e)
+			}
 			b, _ := json.Marshal(e)
 			write(b)
 			if e.Kind == "rejected" && strings.Contains(e.Message, "time budget") && e.Actor >= 0 {
@@ -159,6 +218,12 @@ func main() {
 					k = "excluded:" + reason(e.Message)
 				}
 				ev[k]++
+			}
+		}
+		if mx != nil && w.Phase == "close" {
+			mx.day(w)
+			if w.Day == s.Days || (*stopDay > 0 && w.AbsoluteDay >= *stopDay) {
+				mx.month(w) // a run stopped early still gets its partial month
 			}
 		}
 		if w.Phase == "close" && w.Day == s.Days {
@@ -184,6 +249,23 @@ func main() {
 	}
 	fmt.Printf("\nstopped at month %d day %d after %s\n", w.Month, w.Day, time.Since(start).Round(time.Millisecond))
 	fmt.Printf("STATE HASH %x\n", hash.Sum(nil))
+	if mx != nil {
+		if err := mx.close(); err != nil {
+			fmt.Fprintln(os.Stderr, "csv:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("csv %s\n", *csvDir)
+	}
+	if rec != nil {
+		if err := rec.close(w.Done); err != nil {
+			fmt.Fprintln(os.Stderr, "replay:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("replay %s (%d frames)\n", rec.path, len(rec.frames))
+		if rec.webDir != "" {
+			fmt.Printf("web run %s (Saved worlds)\n", rec.id)
+		}
+	}
 	var names []string
 	var total time.Duration
 	for k, d := range phaseTime {
